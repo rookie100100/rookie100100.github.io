@@ -1,0 +1,406 @@
+package engine
+
+import (
+	"testing"
+	"time"
+)
+
+func setup(t *testing.T) (*Exchange, *time.Time, *Market, int64, int64, int64) {
+	now := time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
+	x := New(nil, func() time.Time { return now })
+	admin, _, _ := x.Login("admin", "", "a")
+	alice, _, _ := x.Login("alice_a", "1234", "b")
+	bob, _, _ := x.Login("bob_b", "1234", "c")
+	m, err := x.Propose(alice.ID, MarketSpec{Question: "Will it rain?", Kind: Binary})
+	if err != nil || m.Status != Open {
+		t.Fatalf("propose: %v %v", err, m)
+	}
+	if x.Summary(m).Proposer != "alice_a" {
+		t.Fatal("proposer should show")
+	}
+	return x, &now, m, admin.ID, alice.ID, bob.ID
+}
+
+func order(t *testing.T, x *Exchange, uid int64, m *Market, s Side, p, q int64, ao bool) *OrderResult {
+	t.Helper()
+	r, err := x.PlaceOrder(uid, OrderReq{MarketID: m.ID, Side: s, Price: p, Qty: q, AuctionOnly: ao})
+	if err != nil {
+		t.Fatalf("order: %v", err)
+	}
+	return r
+}
+
+func TestContinuous(t *testing.T) {
+	x, _, m, _, a, b := setup(t)
+	x.Action(m.ID, "open", 0, nil)
+	order(t, x, a, m, Sell, 60, 5, false)
+	r := order(t, x, b, m, Buy, 65, 4, false)
+	if r.Filled != 4 || x.pos[pkey{b, m.ID}].Qty != 4 || x.last[m.ID] != 60 {
+		t.Fatalf("fill wrong: %+v", r)
+	}
+	// No wash trading: alice's bid crossing her own ask is refused.
+	if _, err := x.PlaceOrder(a, OrderReq{MarketID: m.ID, Side: Buy, Price: 70, Qty: 1}); err == nil || len(m.Asks) != 1 {
+		t.Fatalf("wash trade should be refused (asks=%d)", len(m.Asks))
+	}
+	if _, err := x.PlaceOrder(a, OrderReq{MarketID: m.ID, Side: Buy, Price: 50, Qty: 1, AuctionOnly: true}); err == nil {
+		t.Fatal("auction-only should be refused when open")
+	}
+	x.Action(m.ID, "settle", 100, nil)
+	if pnl := x.MeView(b).PnL; pnl != 4*40 {
+		t.Fatalf("pnl %v", pnl)
+	}
+}
+
+func TestAuction(t *testing.T) {
+	x, now, m, _, a, b := setup(t)
+	end := now.Add(time.Minute)
+	x.Action(m.ID, "auction", 0, &end)
+	order(t, x, a, m, Buy, 60, 2, false)
+	order(t, x, a, m, Buy, 50, 3, true)
+	order(t, x, b, m, Sell, 40, 3, false)
+	order(t, x, b, m, Sell, 55, 2, true)
+	if _, err := x.PlaceOrder(a, OrderReq{MarketID: m.ID, Side: Sell, Price: 45, Qty: 1}); err == nil {
+		t.Fatal("crossing own order should be refused in auction")
+	}
+	p, v, ok := Clearing(m)
+	if !ok || v != 3 {
+		t.Fatalf("clearing %d %d", p, v)
+	}
+	*now = now.Add(2 * time.Minute)
+	x.Tick()
+	if m.Status != Open || x.volume[m.ID] != 3 {
+		t.Fatalf("not uncrossed: %s vol=%d", m.Status, x.volume[m.ID])
+	}
+	for _, o := range append(m.Bids, m.Asks...) {
+		if o.AuctionOnly {
+			t.Fatal("auction-only order survived")
+		}
+	}
+}
+
+func TestExpiry(t *testing.T) {
+	x, now, m, _, a, _ := setup(t)
+	x.Action(m.ID, "open", 0, nil)
+	exp := now.Add(30 * time.Second)
+	if _, err := x.PlaceOrder(a, OrderReq{MarketID: m.ID, Side: Buy, Price: 40, Qty: 1, Expires: &exp}); err != nil {
+		t.Fatal(err)
+	}
+	*now = now.Add(31 * time.Second)
+	x.Tick()
+	if len(m.Bids) != 0 {
+		t.Fatal("order should have expired")
+	}
+}
+
+func TestPositionLimit(t *testing.T) {
+	x, _, m, _, a, b := setup(t)
+	x.Action(m.ID, "open", 0, nil)
+	if _, err := x.PlaceOrder(a, OrderReq{MarketID: m.ID, Side: Buy, Price: 40, Qty: 16}); err == nil {
+		t.Fatal("16 lots should be refused")
+	}
+	if _, err := x.PlaceOrder(a, OrderReq{MarketID: m.ID, Side: Buy, Price: 40, Qty: 9}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := x.PlaceOrder(a, OrderReq{MarketID: m.ID, Side: Buy, Price: 41, Qty: 7}); err == nil {
+		t.Fatal("9 resting + 7 should be refused")
+	}
+	if _, err := x.PlaceOrder(b, OrderReq{MarketID: m.ID, Side: Sell, Price: 40, Qty: 9}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := x.PlaceOrder(a, OrderReq{MarketID: m.ID, Side: Sell, Price: 90, Qty: 16}); err == nil {
+		t.Fatal("long 9 still can't have more than 15 open on a side")
+	}
+	if _, err := x.PlaceOrder(a, OrderReq{MarketID: m.ID, Side: Sell, Price: 90, Qty: 15}); err != nil {
+		t.Fatal("long 9 can sell 15:", err)
+	}
+	if _, err := x.PlaceOrder(a, OrderReq{MarketID: m.ID, Side: Buy, Price: 30, Qty: 7}); err == nil {
+		t.Fatal("long 9 can buy at most 6 more")
+	}
+	if _, err := x.PlaceOrder(a, OrderReq{MarketID: m.ID, Side: Buy, Price: 30, Qty: 6}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestTickCapAndEdit(t *testing.T) {
+	x, _, _, _, alice, _ := setup(t)
+	if _, err := x.Propose(alice, MarketSpec{Question: "How many?", Kind: Numeric, Tick: 20_00}); err == nil {
+		t.Fatal("tick over cap should fail")
+	}
+	m, err := x.Propose(alice, MarketSpec{Question: "How many?", Kind: Numeric, Tick: 100})
+	if err != nil {
+		t.Fatal(err)
+	}
+	order(t, x, alice, m, Buy, 300, 1, false)
+	if err := x.Edit(m.ID, m.Question, "", 0, 200); err == nil {
+		t.Fatal("off-tick resting order should block")
+	}
+	if err := x.Edit(m.ID, m.Question, "", 0, 50); err != nil || m.Tick != 50 {
+		t.Fatalf("finer tick: %v %d", err, m.Tick)
+	}
+}
+
+func TestLogin(t *testing.T) {
+	x := New(nil, nil)
+	for _, n := range []string{"jane", "jane smith", "_smith", "jane_", "a_b_c", "jane_sm1th"} {
+		if _, _, err := x.Login(n, "1234", "t"); err == nil {
+			t.Fatalf("%q should be refused", n)
+		}
+	}
+	if _, _, err := x.Login("jane_smith", "12", "t"); err == nil {
+		t.Fatal("short PIN should be refused")
+	}
+	u, created, err := x.Login("Jane_Smith", "1234", "t1")
+	if err != nil || !created || u.Name != "jane_smith" {
+		t.Fatal(u, created, err)
+	}
+	if _, _, err := x.Login("jane_smith", "9999", "t2"); err == nil {
+		t.Fatal("wrong PIN should be refused")
+	}
+	if _, created, err := x.Login("jane_smith", "1234", "t3"); err != nil || created {
+		t.Fatal(created, err)
+	}
+}
+
+func TestUnboundedAndQuotes(t *testing.T) {
+	x, _, _, _, alice, _ := setup(t)
+	m, err := x.Propose(alice, MarketSpec{Question: "How many?", Kind: Numeric, Tick: 100})
+	if err != nil {
+		t.Fatal(err)
+	}
+	order(t, x, alice, m, Buy, 500_00, 1, false)
+	order(t, x, alice, m, Sell, 900_00, 1, false)
+	qs := x.Detail(m).Quotes
+	if n := len(qs); n != 2 || *qs[1].Bid != 500_00 || *qs[1].Ask != 900_00 {
+		t.Fatalf("quotes: %+v", qs)
+	}
+	if err := x.Action(m.ID, "settle", 1234_00, nil); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestQuote(t *testing.T) {
+	x, _, m, _, a, b := setup(t)
+	order(t, x, a, m, Buy, 30, 1, false)
+	r, err := x.Quote(a, QuoteReq{MarketID: m.ID, Theo: 50, Spread: 5, Qty: 12})
+	if err != nil || r.Bid != 47 || r.Ask != 53 || r.Pulled != 1 || len(m.Bids) != 1 || len(m.Asks) != 1 {
+		t.Fatalf("quote: %+v %v", r, err)
+	}
+	order(t, x, b, m, Sell, 47, 12, false)
+	// Long 12: at most 3 a side now.
+	if _, err := x.Quote(a, QuoteReq{MarketID: m.ID, Theo: 50, Spread: 4, Qty: 4}); err == nil {
+		t.Fatal("quote over position limit should fail")
+	}
+	if r, err = x.Quote(a, QuoteReq{MarketID: m.ID, Theo: 99, Spread: 10, Qty: 3}); err != nil || r.Ask != 100 || r.Bid != 94 {
+		t.Fatalf("clamp: %+v %v", r, err)
+	}
+}
+
+func TestResolutionVote(t *testing.T) {
+	x, _, m, _, a, b := setup(t)
+	if err := x.ProposeResolution(a, m.ID, 50); err == nil {
+		t.Fatal("binary must be YES/NO")
+	}
+	if err := x.ProposeResolution(a, m.ID, 100); err != nil {
+		t.Fatal(err)
+	}
+	if err := x.ProposeResolution(b, m.ID, 0); err == nil {
+		t.Fatal("only one vote at a time")
+	}
+	ids := []int64{b}
+	for i := range 5 {
+		u, _, _ := x.Login("user_"+string(rune('a'+i)), "1234", "t")
+		ids = append(ids, u.ID)
+	}
+	x.VoteResolution(b, m.ID, false) // dispute, then switch
+	x.VoteResolution(b, m.ID, true)
+	if r := m.Resolutions[0]; len(r.Affirm) != 2 || len(r.Dispute) != 0 {
+		t.Fatalf("switch vote: %+v", r)
+	}
+	for _, id := range ids[1:4] {
+		x.VoteResolution(id, m.ID, true)
+	}
+	if m.Status != Settled || *m.Settle != 100 || m.Resolutions[0].Status != ResAffirmed {
+		t.Fatalf("should settle YES: %v %+v", m.Status, m.Resolutions[0])
+	}
+}
+
+func TestChat(t *testing.T) {
+	x, _, m, _, a, _ := setup(t)
+	if err := x.Say(a, m.ID, "  "); err == nil {
+		t.Fatal("empty message should fail")
+	}
+	if err := x.Say(a, m.ID, " hi all "); err != nil {
+		t.Fatal(err)
+	}
+	if c := x.ChatFeed(); len(c) != 1 || c[0].Text != "hi all" {
+		t.Fatalf("chat: %+v", c)
+	}
+	cid := x.ChatFeed()[0].ID
+	if err := x.ReactTo(a, cid, "🔥"); err != nil {
+		t.Fatal(err)
+	}
+	if r := x.ChatFeed()[0].Reacts; len(r) != 1 || len(r[0].Names) != 1 {
+		t.Fatalf("react: %+v", r)
+	}
+	x.ReactTo(a, cid, "🔥") // toggles off
+	if r := x.ChatFeed()[0].Reacts; len(r) != 0 {
+		t.Fatalf("unreact: %+v", r)
+	}
+	if x.ReactTo(a, cid, "x") == nil {
+		t.Fatal("unknown emoji should fail")
+	}
+}
+
+func TestLinkedSettle(t *testing.T) {
+	x, _, _, _, a, _ := setup(t)
+	x.SeedLectures(time.UTC)
+	by := map[string]*Market{}
+	for _, m := range x.st.Markets {
+		if s := x.series[m.SeriesID]; s != nil && s.Name == "Morning lecture" {
+			by[m.Question] = m
+		}
+	}
+	q, over, call, put := by["Number of questions"], by["More than 35 questions?"], by["Questions call, strike 40"], by["Questions put, strike 30"]
+	if over.Of != q.ID || call.Of != q.ID || put.Of != q.ID || by["Number of slides"] != nil {
+		t.Fatal("links missing")
+	}
+	if err := x.ProposeResolution(a, over.ID, 100); err == nil {
+		t.Fatal("linked market should point to its count market")
+	}
+	if err := x.Action(q.ID, "settle", 42_00, nil); err != nil {
+		t.Fatal(err)
+	}
+	if *over.Settle != 100 || *call.Settle != 2_00 || *put.Settle != 0 {
+		t.Fatalf("cascade: %d %d %d", *over.Settle, *call.Settle, *put.Settle)
+	}
+	x.Action(q.ID, "settle", 35_00, nil) // re-settle flows through
+	if *over.Settle != 0 || *call.Settle != 0 || *put.Settle != 0 {
+		t.Fatalf("re-settle: %d %d %d", *over.Settle, *call.Settle, *put.Settle)
+	}
+}
+
+func TestAnon(t *testing.T) {
+	x, _, m, _, a, b := setup(t)
+	order(t, x, a, m, Sell, 60, 2, false)
+	order(t, x, b, m, Buy, 60, 2, false)
+	if err := x.SetAnon(a, true); err != nil {
+		t.Fatal(err)
+	}
+	al := x.users[a].Alias
+	d := x.Detail(m)
+	if al == "" || d.Trades[0].Seller != al || x.Summary(m).Proposer != al || x.MeView(a).Name != al {
+		t.Fatalf("alias not shown: %q %+v", al, d.Trades[0])
+	}
+	found := false
+	for _, r := range x.Leaderboard() {
+		if r.ID == a || r.Name == "alice_a" {
+			t.Fatal("anon user's identity on leaderboard")
+		}
+		found = found || (r.Name == al && r.Anon && r.ID == 0)
+	}
+	if !found {
+		t.Fatal("anon user missing from leaderboard")
+	}
+	if x.Trader(a, false, false) != nil || x.Trader(a, true, false) == nil || x.TradesCSV()[1][6] != "alice_a" {
+		t.Fatal("trader view / csv wrong")
+	}
+	x.SetAnon(a, false)
+	if x.Detail(m).Trades[0].Seller != "alice_a" || len(x.Leaderboard()) != 2 {
+		t.Fatal("not restored")
+	}
+}
+
+func TestRFQ(t *testing.T) {
+	x, now, m, _, a, b := setup(t)
+	if _, err := x.RequestQuote(a, RFQReq{To: a, MarketID: m.ID, Tick: 5, Qty: 3}); err == nil {
+		t.Fatal("can't ask yourself")
+	}
+	r, err := x.RequestQuote(a, RFQReq{To: b, MarketID: m.ID, Tick: 5, Qty: 3, Text: "size?"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if x.AnswerRFQ(b, r.ID, 42, 50, false) == nil || x.AnswerRFQ(a, r.ID, 40, 50, false) == nil {
+		t.Fatal("off-tick price or wrong trader should fail")
+	}
+	if err := x.AnswerRFQ(b, r.ID, 40, 50, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := x.TradeRFQ(a, r.ID, Buy); err != nil {
+		t.Fatal(err)
+	}
+	if p := x.rpos[pkey{a, m.ID}]; p == nil || p.Qty != 3 || r.Status != RFQDone || x.pos[pkey{a, m.ID}] != nil || x.volume[m.ID] != 0 {
+		t.Fatalf("trade: %+v %s", p, r.Status)
+	}
+	// Custom question: becomes a market when it trades; expires after 2 minutes.
+	c, _ := x.RequestQuote(a, RFQReq{To: b, Question: "Goals in the final?", Kind: Numeric, Tick: 50, Qty: 2})
+	x.AnswerRFQ(b, c.ID, 2_00, 3_00, false)
+	if err := x.TradeRFQ(a, c.ID, Sell); err != nil || x.markets[c.TradeMarket].Question != "Goals in the final?" || x.rpos[pkey{b, c.TradeMarket}].Qty != 2 {
+		t.Fatalf("custom: %v", err)
+	}
+	e, _ := x.RequestQuote(a, RFQReq{To: b, MarketID: m.ID, Tick: 1, Qty: 1})
+	*now = now.Add(RFQLife)
+	x.Tick()
+	if e.Status != RFQExpired || x.AnswerRFQ(b, e.ID, 1, 2, false) == nil {
+		t.Fatal("should expire")
+	}
+	if me := x.MeView(a); len(me.RFQs) != 3 || len(me.RFQTrades) != 2 || me.PnL != 0 || len(me.Positions) != 0 {
+		t.Fatal("me view should list them")
+	}
+}
+
+func TestRFQOffer(t *testing.T) {
+	x, _, m, _, a, b := setup(t)
+	r, err := x.RequestQuote(a, RFQReq{To: b, MarketID: m.ID, Tick: 1, Qty: 2, Offer: true, Bid: 40, Ask: 45, Mins: 60})
+	if err != nil || r.Status != RFQQuoted {
+		t.Fatal(err)
+	}
+	if x.TradeRFQ(a, r.ID, Buy) == nil {
+		t.Fatal("the sender can't trade on their own price")
+	}
+	if err := x.TradeRFQ(b, r.ID, Sell); err != nil {
+		t.Fatal(err)
+	}
+	if x.rpos[pkey{b, m.ID}].Qty != -2 || x.rpos[pkey{a, m.ID}].Qty != 2 || len(x.Drain().Notes) == 0 {
+		t.Fatal("offer trade wrong")
+	}
+	if len(x.Trader(a, false, false).Trades) != 0 || len(x.Trader(a, false, true).Trades) != 1 {
+		t.Fatal("rfq trades should be private")
+	}
+}
+
+func TestBotOrders(t *testing.T) {
+	x, _, m, _, a, b := setup(t)
+	x.Drain()
+	r := order(t, x, a, m, Sell, 60, 5, false)
+	// Post-only that would trade is refused; IOC fills what it can and rests nothing.
+	if _, err := x.PlaceOrder(b, OrderReq{MarketID: m.ID, Side: Buy, Price: 60, Qty: 1, PostOnly: true}); err == nil {
+		t.Fatal("post-only should be refused")
+	}
+	ioc, err := x.PlaceOrder(b, OrderReq{MarketID: m.ID, Side: Buy, Price: 60, Qty: 7, TIF: "IOC", ClientID: "c1"})
+	if err != nil || ioc.Filled != 5 || ioc.Remaining != 0 || len(m.Bids) != 0 {
+		t.Fatalf("ioc: %+v %v bids=%d", ioc, err, len(m.Bids))
+	}
+	d := x.Drain()
+	if len(d.Fills) != 2 || len(d.Trades) != 1 || d.Fills[0].ClientID != "c1" || !d.Fills[0].Taker || d.Fills[1].OrderID != r.OrderID {
+		t.Fatalf("fills: %+v", d.Fills)
+	}
+	if fs := x.FillsSince(b, 0); len(fs) != 1 || fs[0].Side != Buy || !fs[0].Taker || fs[0].Qty != 5 {
+		t.Fatalf("catch-up: %+v", fs)
+	}
+	if fs := x.FillsSince(b, d.Fills[0].Seq); len(fs) != 0 {
+		t.Fatalf("since: %+v", fs)
+	}
+	// Replace: shrinking in place keeps the id; a new price gets a new id;
+	// a refused replace leaves the old order alone.
+	r = order(t, x, a, m, Buy, 40, 5, false)
+	if res, err := x.Replace(a, r.OrderID, 40, 3, nil, ""); err != nil || res.OrderID != r.OrderID || m.Bids[0].Remaining != 3 {
+		t.Fatalf("amend: %+v %v", res, err)
+	}
+	res, err := x.Replace(a, r.OrderID, 45, 4, nil, "")
+	if err != nil || res.OrderID == r.OrderID || len(m.Bids) != 1 || m.Bids[0].Price != 45 {
+		t.Fatalf("replace: %+v %v", res, err)
+	}
+	if _, err := x.Replace(a, res.OrderID, 45, 99, nil, ""); err == nil || len(m.Bids) != 1 || m.Bids[0].ID != res.OrderID || m.Bids[0].Remaining != 4 {
+		t.Fatal("failed replace should keep the old order")
+	}
+}

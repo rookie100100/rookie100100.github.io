@@ -1,0 +1,7 @@
+dist/
+data/
+_old/
+*.log
+*.exe
+*.exe~
+.env

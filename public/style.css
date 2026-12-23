@@ -263,6 +263,15 @@ label input:focus, label select:focus, label textarea:focus { border-color: #9aa
 .rfq.live { border-color: var(--blue); }
 .rfq-msg { color: var(--muted); font-style: italic; }
 .rfq-quote input { width: 90px; }
+#dlg-rfq { outline: none; }
+#rfq-pop { display: grid; gap: 10px; }
+#rfq-pop h2 { margin: 0; }
+#rfq-pop .inline { display: flex; flex-wrap: wrap; gap: 8px; }
+#rfq-pop .rfq-quote input { flex: 1 1 40%; width: 0; min-width: 0; font-size: 16px; }
+#rfq-pop .inline .btn { flex: 1 1 auto; padding-top: 10px; padding-bottom: 10px; }
+.rfq-pop-q { font-size: 16px; font-weight: 600; }
+#rfq-pop-mkt { margin-top: 10px; font-size: 13px; }
+#dlg-rfq .dlg-btns { align-items: center; } #rfq-pop-more { margin-right: auto; font-size: 13px; }
 .rfq-cta { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 13px; }
 .badge { display: inline-block; min-width: 16px; margin-left: 4px; padding: 0 5px; border-radius: 999px; background: var(--red); color: #fff; font-size: 11px; line-height: 16px; text-align: center; }
 

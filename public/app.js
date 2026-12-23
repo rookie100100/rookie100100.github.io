@@ -140,6 +140,7 @@ const release = () => { pressing = false; if (held) { held = false; setTimeout(r
 document.addEventListener('pointerup', release, true);
 document.addEventListener('pointercancel', release, true);
 function toast(msg, bad) {
+  if (bad && $('#dlg-rfq').open) { $('#rfq-pop-err').textContent = msg; return; } // toasts sit behind the pop-up
   const t = document.createElement('div');
   t.className = 'toast' + (bad ? ' bad' : ''); t.textContent = msg;
   $('#toasts').append(t); setTimeout(() => t.remove(), 3200);
@@ -247,8 +248,9 @@ function render() {
   $('#nav-admin').hidden = !S.me?.admin;
   $('#btn-propose').textContent = S.me?.admin ? 'New market' : 'Propose market';
   renderUser();
+  renderRFQPop();
   const acked = S.acked || (S.acked = {}), nt = S.me?.notices?.find(n => !acked[n.id]), dn = $('#dlg-notice');
-  if (nt && !dn.open) {
+  if (nt && !document.querySelector('dialog[open]')) {
     dn.dataset.id = nt.id; dn.dataset.mid = nt.marketId || '';
     $('#notice-title').textContent = nt.news ? '📰 News' + (S.news?.find(n => n.id === nt.id)?.by ? ' from ' + S.news.find(n => n.id === nt.id).by : '') : nt.marketId ? 'New market launched' : 'Message from the admin';
     $('#notice-view').hidden = !nt.marketId; $('#notice-ok').textContent = nt.marketId || nt.news ? 'Dismiss' : 'Understood';
@@ -848,40 +850,81 @@ function keepInputs(sel, fn) {
   for (const [id, val] of Object.entries(vals)) { const i = document.getElementById(id); if (i) i.value = val; }
   if (f && document.getElementById(f) && document.activeElement?.id !== f) document.getElementById(f).focus();
 }
+// The controls to answer a live request: price it, trade on it, or drop it.
+// pfx keeps input ids apart when the RFQ page and the pop-up both show one.
+function rfqAnswer(q, pfx) {
+  const me = S.me.id, unit = q.kind === 'BINARY' ? ' ¢' : '';
+  const drop = q.to === me ? `<button class="btn btn-sm" data-rfqpass="${q.id}">Pass</button>` : `<button class="btn btn-sm" data-rfqcancel="${q.id}">Cancel</button>`;
+  if (quoterOf(q) === me) return `<div class="inline rfq-quote"><input id="${pfx}rb-${q.id}" data-rb inputmode="decimal" autocomplete="off" placeholder="bid${unit}"><input id="${pfx}ra-${q.id}" data-ra inputmode="decimal" autocomplete="off" placeholder="ask${unit}">
+    <button class="btn btn-sm btn-dark" data-rfqquote="${q.id}">${q.status === 'QUOTED' ? 'Update price' : 'Send price'}</button>${drop}</div>
+    ${q.status === 'QUOTED' ? `<div class="muted">Your price: ${fp(q, q.bid)} / ${fp(q, q.ask)}. They can trade on it until it expires.</div>` : ''}`;
+  if (q.status === 'QUOTED') return `<div class="inline"><button class="btn btn-sm btn-red" data-rfqtrade="${q.id}" data-px="${q.bid}" data-side="SELL">Sell ${q.qty} @ ${fp(q, q.bid)}</button>
+    <button class="btn btn-sm btn-green" data-rfqtrade="${q.id}" data-px="${q.ask}" data-side="BUY">Buy ${q.qty} @ ${fp(q, q.ask)}</button>${drop}</div>`;
+  return `<div class="inline"><span class="muted">Waiting for ${esc(q.toName)}…</span>${drop}</div>`;
+}
+// A pop-up in the middle of the screen for any RFQ waiting on you (a request to
+// price, or a price to trade on), answered right there. "Later" hides it until
+// the price changes; it stays on the RFQ page.
+// Built here, not in index.html: a cached older page would lack it.
+document.body.insertAdjacentHTML('beforeend', `<dialog id="dlg-rfq" class="dlg" tabindex="-1"><div id="rfq-pop"></div><div class="muted" id="rfq-pop-mkt"></div>
+  <p class="err" id="rfq-pop-err"></p><div class="dlg-btns"><span class="muted" id="rfq-pop-more"></span><button type="button" class="btn btn-sm" data-rfqlater>Later</button></div></dialog>`);
+$('#dlg-rfq').addEventListener('cancel', () => hideRFQPop()); // Esc
+const rfqKey = q => q.id + q.status + (q.bid ?? '') + '/' + (q.ask ?? '');
+const rfqMyTurn = q => (q.status === 'OPEN' && quoterOf(q) === S.me.id) || (q.status === 'QUOTED' && takerOf(q) === S.me.id);
+function hideRFQPop() {
+  const q = S.me && rfqById(+$('#dlg-rfq').dataset.id);
+  if (q) (S.rfqHid || (S.rfqHid = {}))[q.id] = rfqKey(q);
+}
+function renderRFQPop() {
+  const d = $('#dlg-rfq'), hid = S.rfqHid || {};
+  const qs = S.me ? (S.me.rfqs || []).filter(q => rfqMyTurn(q) && hid[q.id] !== rfqKey(q)) : [];
+  // Stay on the one being answered; otherwise the first to expire.
+  const q = (d.open && qs.find(q => q.id === +d.dataset.id)) || qs.sort((a, b) => new Date(a.expires) - new Date(b.expires))[0];
+  if (!q) { if (d.open) d.close(); return; }
+  if (!d.open && (pressing || document.querySelector('dialog[open]'))) return;
+  const el = $('#rfq-pop'), old = el._h, price = q.status === 'QUOTED', other = esc(q.from === S.me.id ? q.toName : q.fromName), m = S.byId[q.marketId];
+  keepInputs('#rfq-pop', () => setHTML(el, `<h2>${price ? `💬 ${other} ${q.offer ? 'sent you a price' : 'quotes you'}` : `📨 ${other} wants a price`}</h2>
+    <div class="rfq-pop-q">${rfqLabel(q)}</div>
+    <div class="muted">Size <b>${q.qty}</b> · tick ${fp(q, q.tick)} · ⏱ <span data-ends="${q.expires}"></span></div>
+    ${q.text ? `<div class="rfq-msg">“${esc(q.text)}”</div>` : ''}${rfqAnswer(q, 'pop-')}`));
+  const ends = $('#rfq-pop [data-ends]'); if (ends) ends.textContent = left(ends.dataset.ends);
+  // New content: ignore trade clicks for a moment, in case one was aimed at what was there before.
+  if (el._h !== old || !d.open) { S.rfqPopAt = Date.now(); $('#rfq-pop-err').textContent = ''; }
+  d.dataset.id = q.id;
+  setHTML($('#rfq-pop-mkt'), m ? `Market now: ${m.bid != null ? fp(m, m.bid) : '—'} / ${m.ask != null ? fp(m, m.ask) : '—'}${m.last != null ? ` · last ${fp(m, m.last)}` : ''}` : '');
+  $('#rfq-pop-more').textContent = qs.length > 1 ? `${qs.length - 1} more waiting` : '';
+  if (!d.open) {
+    d.showModal();
+    // Never leave a Buy/Sell button focused: a stray Enter would trade.
+    (!price && !phone() && $('#rfq-pop [data-rb]') || d).focus();
+  }
+}
 function rfqList(qs, incoming) {
   if (!qs.length) return `<div class="muted">${incoming ? 'Nothing yet.' : 'You haven\'t sent anything.'}</div>`;
   const me = S.me.id;
   return qs.map(q => {
-    const live = q.status === 'OPEN' || q.status === 'QUOTED', unit = q.kind === 'BINARY' ? ' ¢' : '';
+    const live = q.status === 'OPEN' || q.status === 'QUOTED';
     const other = incoming ? esc(q.fromName) : esc(q.toName);
     const what = q.offer ? (incoming ? `<b>${other}</b> sent you a price` : `You sent <b>${other}</b> a price`) : (incoming ? `<b>${other}</b> asks you for a price` : `You asked <b>${other}</b>`);
     const head = `<div>${what} · ${rfqLink(q)} · size <b>${q.qty}</b> · tick ${fp(q, q.tick)}
       ${live ? ` · <span class="muted">⏱ <span data-ends="${q.expires}"></span></span>` : ` · <span class="muted">${RFQ_ST[q.status]}</span>`}</div>
       ${q.text ? `<div class="rfq-msg">“${esc(q.text)}”</div>` : ''}`;
     let body = '';
-    if (q.status === 'DONE') {
+    if (live) body = rfqAnswer(q, '');
+    else if (q.status === 'DONE') {
       const iTook = takerOf(q) === me, iBought = (q.side === 'BUY') === iTook;
       body = `<div>${iBought ? 'You bought' : 'You sold'} ${q.qty} @ <b>${fp(q, q.price)}</b></div>`;
-    } else if (live && quoterOf(q) === me) {
-      body = `<div class="inline rfq-quote"><input id="rb-${q.id}" inputmode="decimal" placeholder="bid${unit}"><input id="ra-${q.id}" inputmode="decimal" placeholder="ask${unit}">
-        <button class="btn btn-sm btn-dark" data-rfqquote="${q.id}">${q.status === 'QUOTED' ? 'Update price' : 'Send price'}</button>
-        ${incoming ? `<button class="btn btn-sm" data-rfqpass="${q.id}">Pass</button>` : `<button class="btn btn-sm" data-rfqcancel="${q.id}">Cancel</button>`}</div>
-        ${q.status === 'QUOTED' ? `<div class="muted">Your price: ${fp(q, q.bid)} / ${fp(q, q.ask)}. They can trade on it until it expires.</div>` : ''}`;
-    } else if (live && q.status === 'QUOTED') {
-      body = `<div class="inline"><button class="btn btn-sm btn-red" data-rfqtrade="${q.id}" data-side="SELL">Sell ${q.qty} @ ${fp(q, q.bid)}</button>
-        <button class="btn btn-sm btn-green" data-rfqtrade="${q.id}" data-side="BUY">Buy ${q.qty} @ ${fp(q, q.ask)}</button>
-        ${incoming ? `<button class="btn btn-sm" data-rfqpass="${q.id}">Pass</button>` : `<button class="btn btn-sm" data-rfqcancel="${q.id}">Cancel</button>`}</div>`;
-    } else if (live) body = `<div class="inline"><span class="muted">Waiting for ${other}…</span><button class="btn btn-sm" data-rfqcancel="${q.id}">Cancel</button></div>`;
+    }
     return `<div class="rfq ${live ? 'live' : ''}">${head}${body}</div>`;
   }).join('');
 }
-// In-page alerts while PEX is open (push covers when it's closed): a toast,
-// and the RFQ count in the nav.
+// In-page alerts while PEX is open (push covers when it's closed). An RFQ
+// waiting on you gets the pop-up above; other news about one gets a toast.
 function checkRFQs() {
   if (!S.me) return;
   const seen = S.rfqSeen || (S.rfqSeen = {}), first = !S.rfqInit, me = S.me.id; S.rfqInit = true;
   for (const q of S.me.rfqs || []) {
-    const key = q.id + q.status + (q.bid ?? '') + '/' + (q.ask ?? '');
+    const key = rfqKey(q);
     if (seen[q.id] === key) continue;
     seen[q.id] = key;
     if (first && !(q.to === me && (q.status === 'OPEN' || q.status === 'QUOTED'))) continue;
@@ -892,10 +935,12 @@ function checkRFQs() {
     else if (q.from === me && q.status === 'DECLINED') msg = `${q.toName} passed on ${what}`;
     else if (quoterOf(q) === me && q.status === 'DONE') msg = `✅ ${other} ${q.side === 'BUY' ? 'bought' : 'sold'} ${q.qty} @ ${fp(q, q.price)} on your price`;
     if (!msg) continue;
-    const t = document.createElement('div');
-    t.className = 'toast ping'; t.textContent = msg;
-    t.onclick = () => { location.hash = '#/rfq'; t.remove(); };
-    $('#toasts').append(t); setTimeout(() => t.remove(), 10000);
+    if (!rfqMyTurn(q)) {
+      const t = document.createElement('div');
+      t.className = 'toast ping'; t.textContent = msg;
+      t.onclick = () => { location.hash = '#/rfq'; t.remove(); };
+      $('#toasts').append(t); setTimeout(() => t.remove(), 10000);
+    }
     if (!S.pushOn && document.hidden && window.Notification?.permission === 'granted') {
       const n = new Notification('PEX', { body: msg, tag: 'rfq' + q.id });
       n.onclick = () => { window.focus(); location.hash = '#/rfq'; n.close(); };
@@ -1272,6 +1317,10 @@ function showPick(inp) {
 document.addEventListener('focusin', e => { if (pickNames[e.target.id]) showPick(e.target); });
 
 // ---------------------------------------------------------------- events
+document.addEventListener('close', () => render(), true); // show whatever was waiting behind a dialog
+document.addEventListener('keydown', e => {
+  if (e.key === 'Enter' && e.target.matches?.('.rfq-quote input')) { e.preventDefault(); e.target.closest('.rfq-quote').querySelector('[data-rfqquote]').click(); }
+});
 document.addEventListener('click', async e => {
   const pn = e.target.closest('[data-pickname]');
   if (pn) { const inp = pn.parentElement.previousElementSibling; inp.value = pn.dataset.pickname; pn.parentElement.hidden = true; return; }
@@ -1306,14 +1355,17 @@ document.addEventListener('click', async e => {
   if ('pushon' in ds) return enablePush(true);
   if (ds.rfqmk) { S.rfqMid = +ds.rfqmk; location.hash = '#/rfq'; return; }
   if (ds.rfqquote) {
-    const q = rfqById(+ds.rfqquote), bid = parsePrice(q, $('#rb-' + q.id).value), ask = parsePrice(q, $('#ra-' + q.id).value);
+    const q = rfqById(+ds.rfqquote), box = t.closest('.rfq-quote'), bid = parsePrice(q, box.querySelector('[data-rb]').value), ask = parsePrice(q, box.querySelector('[data-ra]').value);
     if (bid == null || ask == null) return toast('Enter a bid and an ask.', true);
     return act('rfq.quote', { rfqId: q.id, bid, ask }, 'Quote sent');
   }
+  if ('rfqlater' in ds) { hideRFQPop(); $('#dlg-rfq').close(); return; }
   if (ds.rfqpass) return act('rfq.pass', { rfqId: +ds.rfqpass }, 'Passed');
   if (ds.rfqcancel) return act('rfq.cancel', { rfqId: +ds.rfqcancel }, 'Cancelled');
   if (ds.rfqtrade) {
+    if (t.closest('#dlg-rfq') && Date.now() - S.rfqPopAt < 700) return;
     const q = rfqById(+ds.rfqtrade), buy = ds.side === 'BUY';
+    if (+ds.px !== (buy ? q.ask : q.bid)) return toast('The price just changed. Check it and try again.', true);
     return act('rfq.trade', { rfqId: q.id, side: ds.side }, `${buy ? 'Bought' : 'Sold'} ${q.qty} @ ${fp(q, buy ? q.ask : q.bid)}`);
   }
   if ('toticket' in ds) return $('#mk-ticket').scrollIntoView({ behavior: 'smooth', block: 'start' });

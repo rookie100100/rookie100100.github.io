@@ -24,6 +24,7 @@ type MarketSummary struct {
 	Max         int64            `json:"max"`
 	Tick        int64            `json:"tick"`
 	Strike      int64            `json:"strike,omitempty"`
+	Mult        int64            `json:"mult,omitempty"` // quoted price = price / Mult
 	Of          int64            `json:"of,omitempty"`   // settles from this market's result
 	Over        int64            `json:"over,omitempty"` // linked BINARY: YES if result > Over
 	Word        string           `json:"word,omitempty"`
@@ -168,7 +169,7 @@ func (x *Exchange) Summaries(admin bool) []MarketSummary {
 
 func (x *Exchange) Summary(m *Market) MarketSummary {
 	s := MarketSummary{ID: m.ID, SeriesID: m.SeriesID, Question: m.Question, Description: m.Description,
-		Kind: m.Kind, Min: m.Min, Max: m.Max, Tick: m.Tick, Strike: m.Strike, Of: m.Of, Over: m.Over, Word: m.Word, Status: m.Status, Created: m.Created,
+		Kind: m.Kind, Min: m.Min, Max: m.Max, Tick: m.Tick, Strike: m.Strike, Mult: m.Mult, Of: m.Of, Over: m.Over, Word: m.Word, Status: m.Status, Created: m.Created,
 		AuctionEnds: m.AuctionEnds, Settle: m.Settle, Volume: x.volume[m.ID]}
 	if u := x.users[m.ProposerID]; u != nil && !u.Admin {
 		s.Proposer = u.Public()

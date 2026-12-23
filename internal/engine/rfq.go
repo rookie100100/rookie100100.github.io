@@ -21,6 +21,7 @@ type RFQ struct {
 	Question string `json:"question,omitempty"` // custom only
 	Kind     Kind   `json:"kind"`
 	Tick     int64  `json:"tick"`
+	Mult     int64  `json:"mult,omitempty"` // the market's
 	Qty      int64  `json:"qty"`
 	Text     string `json:"text,omitempty"`
 	// Offer: the sender priced it up front (sent a price, not a request), so
@@ -140,7 +141,7 @@ func (x *Exchange) RequestQuote(uid int64, q RFQReq) (*RFQ, error) {
 		if m.Kind == Binary && r.Tick > 100 {
 			return nil, errors.New("Yes / No ticks are at most 100¢.")
 		}
-		r.MarketID, r.Kind = m.ID, m.Kind
+		r.MarketID, r.Kind, r.Mult = m.ID, m.Kind, m.Mult
 	} else {
 		r.Question = strings.TrimSpace(q.Question)
 		if n := utf8.RuneCountInString(r.Question); n < 5 || n > 200 {
@@ -309,7 +310,7 @@ func (x *Exchange) expireRFQs() bool {
 
 // rfqPrice formats a price the way the request's market shows it.
 func (x *Exchange) rfqPrice(r *RFQ, c int64) string {
-	return FmtPrice(&Market{Kind: r.Kind}, c)
+	return FmtPrice(&Market{Kind: r.Kind, Mult: r.Mult}, c)
 }
 
 // RFQView is a request as one of its two traders sees it.

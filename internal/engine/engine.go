@@ -106,6 +106,10 @@ type Market struct {
 	Max         int64  `json:"max"`
 	Tick        int64  `json:"tick"`
 	Strike      int64  `json:"strike,omitempty"` // CALL/PUT, in cents
+	// Mult (0 = 1) makes each 1.00 of the quoted price worth $Mult. Prices are
+	// stored in P&L cents, so only showing and typing them divides by it: with
+	// Mult 100, a stored 492_00 is quoted as 4.92.
+	Mult int64 `json:"mult,omitempty"`
 	// Of links this market to a NUMERIC market in its series: settling that one
 	// settles this one from the same result (a BINARY is YES if result > Over).
 	Of   int64  `json:"of,omitempty"`
@@ -185,6 +189,8 @@ type State struct {
 	Chat map[int64][]*ChatMsg `json:"chat,omitempty"`
 	// The one global chat, oldest first, the last MaxChat kept.
 	Lobby []*ChatMsg `json:"lobby,omitempty"`
+	// Admin news, oldest first, the last maxNews kept.
+	News []*News `json:"news,omitempty"`
 	// Requests for quote, oldest first, the last maxRFQs kept.
 	RFQs []*RFQ `json:"rfqs,omitempty"`
 }
@@ -238,6 +244,7 @@ type Dirty struct {
 	Markets map[int64]bool // books / trades
 	Users   map[int64]bool // private views
 	Chat    bool
+	News    bool
 	Save    bool
 	Notes   []Note   // push notifications to send
 	Fills   []Fill   // order-book fills, one per side, in trade order
@@ -281,6 +288,75 @@ type Notice struct {
 	Seen bool      `json:"seen,omitempty"`
 	// MarketID is set on new-market announcements: the pop-up links to it.
 	MarketID int64 `json:"marketId,omitempty"`
+	News     bool  `json:"news,omitempty"` // a news item (same id), maybe about MarketID
+}
+
+// News is an announcement from the admin to everyone, listed on the home page.
+type News struct {
+	ID       int64     `json:"id"`
+	Text     string    `json:"text"`
+	MarketID int64     `json:"marketId,omitempty"` // the market it's about, if any
+	Time     time.Time `json:"time"`
+}
+
+const maxNews = 50
+
+// PostNews publishes a news item: a pop-up for every trader, a push for anyone
+// with notifications on, and an entry on the home page.
+func (x *Exchange) PostNews(text string, mid int64) error {
+	text = strings.TrimSpace(text)
+	if text == "" || utf8.RuneCountInString(text) > 300 {
+		return errors.New("News is 1–300 characters.")
+	}
+	url := "#/"
+	if mid != 0 {
+		if m := x.markets[mid]; m == nil || m.Status == Rejected {
+			return errors.New("Unknown market.")
+		}
+		url = fmt.Sprint("#/m/", mid)
+	}
+	n := &News{ID: x.id(), Text: text, MarketID: mid, Time: x.Now()}
+	x.st.News = append(x.st.News, n)
+	x.st.News = x.st.News[max(0, len(x.st.News)-maxNews):]
+	x.dirty.News, x.dirty.Save = true, true
+	for _, u := range x.st.Users {
+		if u.Admin {
+			continue
+		}
+		u.Notices = append(u.Notices, &Notice{ID: n.ID, Text: text, Time: n.Time, MarketID: mid, News: true})
+		u.Notices = u.Notices[max(0, len(u.Notices)-20):]
+		x.touchUser(u.ID)
+		x.dirty.Notes = append(x.dirty.Notes, Note{u.ID, "PEX news", text, fmt.Sprint("news", n.ID), url})
+	}
+	return nil
+}
+
+// DeleteNews takes a news item down, along with any pop-ups not yet dismissed.
+func (x *Exchange) DeleteNews(id int64) error {
+	i := slices.IndexFunc(x.st.News, func(n *News) bool { return n.ID == id })
+	if i < 0 {
+		return errors.New("That news item is already gone.")
+	}
+	x.st.News = slices.Delete(x.st.News, i, i+1)
+	x.dirty.News, x.dirty.Save = true, true
+	for _, u := range x.st.Users {
+		k := len(u.Notices)
+		u.Notices = slices.DeleteFunc(u.Notices, func(n *Notice) bool { return n.News && n.ID == id })
+		if len(u.Notices) != k {
+			x.touchUser(u.ID)
+		}
+	}
+	return nil
+}
+
+// NewsFeed lists the news, newest first.
+func (x *Exchange) NewsFeed() []*News {
+	out := slices.Clone(x.st.News)
+	slices.Reverse(out)
+	if out == nil {
+		out = []*News{}
+	}
+	return out
 }
 
 // announce tells every trader except uid that market m has launched: a pop-up on
@@ -1889,7 +1965,7 @@ func FmtPrice(m *Market, c int64) string {
 	if m.Kind == Binary {
 		return fmt.Sprintf("%d¢", c)
 	}
-	s := fmt.Sprintf("%.2f", float64(c)/100)
+	s := fmt.Sprintf("%.2f", float64(c)/float64(100*max(m.Mult, 1)))
 	s = strings.TrimSuffix(strings.TrimSuffix(s, "0"), ".0")
 	return strings.TrimSuffix(s, ".")
 }

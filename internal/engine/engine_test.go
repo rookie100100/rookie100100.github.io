@@ -416,6 +416,46 @@ func TestBotOrders(t *testing.T) {
 	}
 }
 
+func TestMult(t *testing.T) {
+	x, _, _, _, a, b := setup(t)
+	m, _ := x.Propose(a, MarketSpec{Question: "What rating?", Kind: Numeric, Max: 500_00, Tick: 1_00})
+	m.Mult = 100
+	if s := FmtPrice(m, 492_00); s != "4.92" || x.Summary(m).Mult != 100 {
+		t.Fatalf("price shown as %s", s)
+	}
+	order(t, x, a, m, Sell, 490_00, 1, false)
+	order(t, x, b, m, Buy, 490_00, 1, false)
+	x.Action(m.ID, "settle", 492_00, nil)
+	if pnl := x.MeView(b).PnL; pnl != 2_00 { // 0.02 x $100
+		t.Fatalf("pnl %v", pnl)
+	}
+}
+
+func TestNews(t *testing.T) {
+	x, _, m, admin, a, _ := setup(t)
+	x.Drain()
+	if x.PostNews("  ", 0) == nil || x.PostNews("hi", 999) == nil {
+		t.Fatal("empty news or an unknown market should be refused")
+	}
+	if err := x.PostNews("First", 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := x.PostNews("Second", m.ID); err != nil {
+		t.Fatal(err)
+	}
+	f, d := x.NewsFeed(), x.Drain()
+	if len(f) != 2 || f[0].Text != "Second" || !d.News || len(d.Notes) != 4 {
+		t.Fatalf("feed %+v, notes %d", f, len(d.Notes))
+	}
+	last := func(uid int64) *Notice { ns := x.MeView(uid).Notices; return ns[len(ns)-1] }
+	if n := last(a); !n.News || n.MarketID != m.ID || len(x.MeView(admin).Notices) != 0 {
+		t.Fatalf("notice %+v", n)
+	}
+	if err := x.DeleteNews(f[0].ID); err != nil || len(x.NewsFeed()) != 1 || last(a).Text != "First" {
+		t.Fatalf("delete: %v", err)
+	}
+}
+
 func TestBoundedNumeric(t *testing.T) {
 	x, _, _, _, a, b := setup(t)
 	if _, err := x.Propose(a, MarketSpec{Question: "Rating off tick?", Kind: Numeric, Max: 5_01, Tick: 10}); err == nil {

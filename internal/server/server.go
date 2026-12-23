@@ -239,6 +239,10 @@ func (s *Server) step(tk *ticker) {
 		if d.Chat {
 			chat = event("chat", s.x.ChatFeed())
 		}
+		var news []byte
+		if d.News {
+			news = event("news", s.x.NewsFeed())
+		}
 		mes, botMes := map[int64][]byte{}, map[int64][]byte{}
 		for _, c := range clients {
 			if c.uid == 0 || !d.Users[c.uid] {
@@ -304,6 +308,9 @@ func (s *Server) step(tk *ticker) {
 			}
 			if chat != nil {
 				c.push(chat)
+			}
+			if news != nil {
+				c.push(news)
 			}
 			if b := mes[c.uid]; b != nil {
 				c.push(b)
@@ -487,6 +494,7 @@ func (s *Server) stream(w http.ResponseWriter, r *http.Request) {
 			"markets":     s.x.Summaries(c.admin),
 			"details":     details,
 			"chat":        s.x.ChatFeed(),
+			"news":        s.x.NewsFeed(),
 			"leaderboard": s.x.Leaderboard(),
 			"adminLogin":  s.cfg.AdminPassword != "",
 			"build":       s.build,
@@ -665,6 +673,10 @@ func (s *Server) cmd(w http.ResponseWriter, r *http.Request) {
 		}
 	case "admin.notice":
 		err = x.SendNotice(c.Name, c.Text)
+	case "admin.news":
+		err = x.PostNews(c.Text, c.MarketID)
+	case "admin.news.del":
+		err = x.DeleteNews(c.Value)
 	case "notice.ack":
 		x.AckNotice(u.ID, c.Value)
 	case "push.sub":

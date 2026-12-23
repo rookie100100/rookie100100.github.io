@@ -44,6 +44,7 @@ const tickTxt = m => `tick $${fp(m, m.tick)}`;
 const kindDesc = m => m.kind === 'BINARY' ? 'Pays $1 if YES'
   : m.kind === 'CALL' ? `Call, strike ${fp(m, m.strike)} · pays max(result − ${fp(m, m.strike)}, 0) · ${tickTxt(m)}`
   : m.kind === 'PUT' ? `Put, strike ${fp(m, m.strike)} · pays max(${fp(m, m.strike)} − result, 0) · ${tickTxt(m)}`
+  : m.legs ? `Pays ${spreadName(m)}, can be negative · ${tickTxt(m)}`
   : m.mult > 1 ? `Pays the result × $${m.mult} · tick ${fp(m, m.tick)}` : `Pays the result · ${tickTxt(m)}`;
 const kindShort = m => m.word ? 'Word' : m.kind === 'BINARY' ? 'Yes/No' : m.kind === 'CALL' ? `Call ${fp(m, m.strike)}` : m.kind === 'PUT' ? `Put ${fp(m, m.strike)}` : 'Number';
 const isOpt = m => m.kind === 'CALL' || m.kind === 'PUT';
@@ -56,6 +57,14 @@ function headline(m) {
   if (m.bid != null && m.ask != null) return Math.round((m.bid + m.ask) / 2 / m.tick) * m.tick;
   return m.last ?? m.bid ?? m.ask ?? null;
 }
+// A spread pays its first leg's result minus its second's. Each leg's fair is
+// its settlement, mid or last, whichever it shows.
+const spreadName = m => m.legs.map(l => esc(l.name)).join(' − ');
+const legFair = l => { const u = S.byId[l.marketId]; return u ? headline(u) : null; };
+function spreadFair(m) { const [a, b] = m.legs.map(legFair); return a == null || b == null ? null : a - b; }
+const kindOrFair = m => m.legs ? `Fair ${fp(m, spreadFair(m))} (${m.legs.map(l => `${esc(l.name)} ${fp(m, legFair(l))}`).join(' − ')})` : kindShort(m);
+// iPhone's decimal keypad has no minus key, so spreads get the full keyboard.
+const keypad = m => m?.legs ? 'text' : 'decimal';
 function mark(m) {
   if (m.settle != null) return m.settle;
   if (m.status !== 'AUCTION' && m.bid != null && m.ask != null) return (m.bid + m.ask) / 2;
@@ -306,7 +315,7 @@ function valText(m) {
 const counterOf = m => { const c = m.counted ? m : S.byId[m.of]; return c?.counted && !['SETTLED', 'REJECTED'].includes(c.status) ? c : null; };
 function srow(m) {
   const cnt = counterOf(m);
-  const sub = [cnt ? `<span class="live-count">● ${cnt.count} so far</span>` : '', kindShort(m), `${kfmt(m.volume)} traded`, m.proposer ? 'by ' + esc(m.proposer) : ''].filter(Boolean).join(' · ');
+  const sub = [cnt ? `<span class="live-count">● ${cnt.count} so far</span>` : '', kindOrFair(m), `${kfmt(m.volume)} traded`, m.proposer ? 'by ' + esc(m.proposer) : ''].filter(Boolean).join(' · ');
   const btns = m.status === 'OPEN'
     ? `<button class="tbtn buy" data-trade="${m.id}" data-side="BUY">Buy ${m.ask != null ? fp(m, m.ask) : ''}</button><button class="tbtn sell" data-trade="${m.id}" data-side="SELL">Sell ${m.bid != null ? fp(m, m.bid) : ''}</button>`
     : pill(m);
@@ -362,7 +371,7 @@ function renderMarket(id) {
     v._h = 'mk';
     v.innerHTML = `<div id="mk-head"></div><div class="layout"><div>
       <div class="panel" id="mk-top"><div id="mk-stats"></div><div id="mk-chart"></div></div>
-      <div id="mk-banner"></div><div class="panel" id="mk-count"></div><div class="panel" id="mk-res"></div>
+      <div id="mk-banner"></div><div class="panel" id="mk-legs"></div><div class="panel" id="mk-count"></div><div class="panel" id="mk-res"></div>
       <div class="cols2"><div class="panel" id="mk-bookp"><h3 id="mk-book-h">Order book</h3><div id="mk-book"></div></div>
       <div class="panel" id="mk-tradesp"><h3>Recent trades</h3><div id="mk-trades"></div></div></div>
       <div class="panel" id="mk-chatp"><h3 class="chat-h">Chat <span class="muted chat-all">· all markets</span><span id="mk-notif"></span></h3><div class="chat" id="mk-chat"></div>
@@ -395,6 +404,7 @@ function renderMarket(id) {
   fitNames();
   renderChat();
   setHTML($('#mk-notif'), S.me && window.Notification?.permission === 'default' ? `<button class="link-btn" data-notif="1">🔔 Alert me when I'm @mentioned</button>` : '');
+  renderLegs(m);
   renderCounter(m);
   renderResolution(m);
   renderTicket(m);
@@ -557,8 +567,8 @@ function renderTicket(m) {
   const unit = m.kind === 'BINARY' ? '¢' : '';
   el.innerHTML = `${m.status === 'OPEN' ? '<div class="quick" id="t-quick"></div>' : ''}<div class="seg"><button class="buy" data-tside="BUY">Buy${m.kind === 'BINARY' ? ' Yes' : ''}</button><button class="sell" data-tside="SELL">Sell${m.kind === 'BINARY' ? ' Yes' : ''}</button><button class="quote" data-tside="QUOTE">Quote</button></div>
     <form id="ticket-form" autocomplete="off">
-      <label id="t-price-row">Limit price ${unit ? `<span class="muted">(¢)</span>` : ''}<div class="stepper"><button type="button" data-step="-1">−</button><input id="t-price" inputmode="decimal" placeholder="${m.kind === 'BINARY' ? '0 – 100' : 'price'}"><button type="button" data-step="1">+</button></div></label>
-      <div class="two" id="t-quote-row"><label>Theo${unit ? ` <span class="muted">(¢)</span>` : ''}<input id="t-theo" inputmode="decimal" placeholder="fair value"></label>
+      <label id="t-price-row">Limit price ${unit ? `<span class="muted">(¢)</span>` : ''}<div class="stepper"><button type="button" data-step="-1">−</button><input id="t-price" inputmode="${keypad(m)}" placeholder="${m.kind === 'BINARY' ? '0 – 100' : 'price'}"><button type="button" data-step="1">+</button></div></label>
+      <div class="two" id="t-quote-row"><label>Theo${unit ? ` <span class="muted">(¢)</span>` : ''}<input id="t-theo" inputmode="${keypad(m)}" placeholder="fair value"></label>
         <label>Spread${unit ? ` <span class="muted">(¢)</span>` : ''}<input id="t-spread" inputmode="decimal" placeholder="width"></label></div>
       <label>Quantity<input id="t-qty" type="number" min="1" max="5" step="1"></label>
       <label>Expires<select id="t-exp">${gto ? `<option value="gto">Good till live (${sydney(startsOf(m), { hour: 'numeric', minute: '2-digit' })})</option>` : ''}<option value="gtc">Good till cancelled</option><option value="60">In 1 minute</option><option value="300">In 5 minutes</option>
@@ -574,7 +584,7 @@ function renderTicket(m) {
 }
 function parsePrice(m, s) {
   if (String(s).trim() === '') return null;
-  const v = Number(s);
+  const v = Number(String(s).replace(/[−–—]/g, '-')); // phones may type a dash for minus
   if (!isFinite(v)) return null;
   return Math.round(v * per(m));
 }
@@ -728,12 +738,12 @@ function renderResolution(m) {
     h += !S.me ? `<div class="muted res-note">Know the result? <button class="link-btn" data-login>Log in</button> to propose it.</div>`
       : `<div class="muted res-note">Know the result? Propose it — it settles once ${VOTES} people affirm it.</div><div class="btns">${m.kind === 'BINARY'
         ? `<button class="btn btn-sm btn-green" data-resolve="100">Propose YES</button><button class="btn btn-sm btn-red" data-resolve="0">Propose NO</button>`
-        : `<span class="inline"><input id="r-val" inputmode="decimal" placeholder="${isOpt(m) ? 'result, e.g. 42' : 'value'}"><button class="btn btn-sm btn-dark" data-resolve="">Propose</button></span>`}</div>`;
+        : `<span class="inline"><input id="r-val" inputmode="${keypad(m)}" placeholder="${isOpt(m) ? 'result, e.g. 42' : 'value'}"><button class="btn btn-sm btn-dark" data-resolve="">Propose</button></span>`}</div>`;
   }
   if (S.me?.settler && unsettled && !base) {
     h += `<div class="muted res-note">You can settle this now, without a vote. It's final: orders are cancelled and everyone is paid out.</div><div class="btns">${m.kind === 'BINARY'
       ? `<button class="btn btn-sm btn-green" data-settle="100">Settle YES</button><button class="btn btn-sm btn-red" data-settle="0">Settle NO</button>`
-      : `<span class="inline"><input id="s-val" inputmode="decimal" placeholder="${isOpt(m) ? 'result, e.g. 42' : 'value'}"><button class="btn btn-sm btn-dark" data-settle="">Settle now</button></span>`}</div>`;
+      : `<span class="inline"><input id="s-val" inputmode="${keypad(m)}" placeholder="${isOpt(m) ? 'result, e.g. 42' : 'value'}"><button class="btn btn-sm btn-dark" data-settle="">Settle now</button></span>`}</div>`;
   }
   const past = rs.filter(r => r !== live).reverse();
   if (past.length) h += `<details class="res-past"${live || canPropose ? '' : ' open'}><summary class="muted">Past proposals (${past.length})</summary>${past.map(r =>
@@ -742,6 +752,13 @@ function renderResolution(m) {
   setHTML(el, h);
 }
 
+function renderLegs(m) {
+  const el = $('#mk-legs');
+  el.hidden = !m.legs;
+  setHTML(el, !m.legs ? '' : `<h3>Fair value</h3>${m.legs.map(l => { const u = S.byId[l.marketId]; return `<a class="sib" href="#/m/${l.marketId}"><span><b>${esc(l.name)}</b>${u ? ' · ' + esc(u.question) : ''}</span><b>${fp(m, legFair(l))}</b></a>`; }).join('')}
+    <div class="sib"><span><b>${spreadName(m)}</b></span><b>${fp(m, spreadFair(m))}</b></div>
+    <div class="muted res-note">Fairs are the mid of each market, or its last trade if one side is empty.</div>`);
+}
 function renderSiblings(m) {
   const el = $('#mk-sib'), sib = S.markets.filter(x => x.seriesId === m.seriesId && x.id !== m.id && x.status !== 'REJECTED' && x.status !== 'PROPOSED');
   el.hidden = !m.seriesId || !sib.length;
@@ -767,7 +784,7 @@ function renderMarketAdmin(m) {
   h += `</div>`;
   if (st !== 'PROPOSED' && st !== 'REJECTED') {
     h += `<div class="btns">${m.kind === 'BINARY' ? b('settle-yes', 'Settle YES', 'btn-green') + b('settle-no', 'Settle NO', 'btn-red')
-      : `<span class="inline"><input id="a-settle" inputmode="decimal" placeholder="${isOpt(m) ? 'result, e.g. 42' : 'value'}">${b('settle', st === 'SETTLED' ? 'Re-settle' : 'Settle', 'btn-dark')}</span>`}</div>`;
+      : `<span class="inline"><input id="a-settle" inputmode="${keypad(m)}" placeholder="${isOpt(m) ? 'result, e.g. 42' : 'value'}">${b('settle', st === 'SETTLED' ? 'Re-settle' : 'Settle', 'btn-dark')}</span>`}</div>`;
   }
   h += `<details><summary class="muted" style="cursor:pointer;font-size:13px">Edit question, resolution criteria, category</summary><div style="margin-top:10px">
     <label>Question<input id="a-q"></label><label>Resolution criteria<textarea id="a-d" rows="5"></textarea></label>
@@ -841,6 +858,7 @@ function syncRFQForm(reset) {
   $('#q-custom').hidden = !!m;
   $('#q-tick-l').textContent = kind === 'BINARY' ? 'Tick (¢)' : 'Tick ($)';
   $('#q-bid').placeholder = 'bid' + u; $('#q-ask').placeholder = 'ask' + u;
+  $('#q-bid').inputMode = $('#q-ask').inputMode = keypad(m);
   if (reset || !$('#q-tick').value) $('#q-tick').value = m ? num(m.tick / per(m)) : 1;
 }
 // Rebuilding a list would wipe half-typed prices; carry them over.
@@ -855,7 +873,7 @@ function keepInputs(sel, fn) {
 function rfqAnswer(q, pfx) {
   const me = S.me.id, unit = q.kind === 'BINARY' ? ' ¢' : '';
   const drop = q.to === me ? `<button class="btn btn-sm" data-rfqpass="${q.id}">Pass</button>` : `<button class="btn btn-sm" data-rfqcancel="${q.id}">Cancel</button>`;
-  if (quoterOf(q) === me) return `<div class="inline rfq-quote"><input id="${pfx}rb-${q.id}" data-rb inputmode="decimal" autocomplete="off" placeholder="bid${unit}"><input id="${pfx}ra-${q.id}" data-ra inputmode="decimal" autocomplete="off" placeholder="ask${unit}">
+  if (quoterOf(q) === me) return `<div class="inline rfq-quote"><input id="${pfx}rb-${q.id}" data-rb inputmode="${keypad(S.byId[q.marketId])}" autocomplete="off" placeholder="bid${unit}"><input id="${pfx}ra-${q.id}" data-ra inputmode="${keypad(S.byId[q.marketId])}" autocomplete="off" placeholder="ask${unit}">
     <button class="btn btn-sm btn-dark" data-rfqquote="${q.id}">${q.status === 'QUOTED' ? 'Update price' : 'Send price'}</button>${drop}</div>
     ${q.status === 'QUOTED' ? `<div class="muted">Your price: ${fp(q, q.bid)} / ${fp(q, q.ask)}. They can trade on it until it expires.</div>` : ''}`;
   if (q.status === 'QUOTED') return `<div class="inline"><button class="btn btn-sm btn-red" data-rfqtrade="${q.id}" data-px="${q.bid}" data-side="SELL">Sell ${q.qty} @ ${fp(q, q.bid)}</button>
@@ -1179,7 +1197,7 @@ function renderDesk(sid) {
     v._h = key;
     v.innerHTML = `<div class="page-h"><h1>Multiview</h1><div class="tabs" style="margin:0" id="desk-tabs"></div></div><div id="desk-login"></div>
       <div class="desk">${ms.map(m => `<div class="panel desk-col"><div id="dh-${m.id}"></div><div class="quick" id="dk-${m.id}"></div><div id="db-${m.id}"></div>
-        <form class="desk-t" data-dform="${m.id}" autocomplete="off"><input id="dp-${m.id}" inputmode="decimal" placeholder="Price${m.kind === 'BINARY' ? ' (¢)' : ''}"><input id="dq-${m.id}" type="number" min="1" max="15" value="1" title="Quantity">
+        <form class="desk-t" data-dform="${m.id}" autocomplete="off"><input id="dp-${m.id}" inputmode="${keypad(m)}" placeholder="Price${m.kind === 'BINARY' ? ' (¢)' : ''}"><input id="dq-${m.id}" type="number" min="1" max="15" value="1" title="Quantity">
           <button class="btn btn-green btn-sm" value="BUY">Buy</button><button class="btn btn-red btn-sm" value="SELL">Sell</button></form>
         <div class="desk-foot" id="df-${m.id}"></div></div>`).join('') || `<div class="empty">No live markets right now.</div>`}</div>
       ${ms.length ? `<div class="panel"><h3>Recent trades</h3><div id="desk-tape"></div></div>` : ''}`;
@@ -1188,7 +1206,7 @@ function renderDesk(sid) {
   setHTML($('#desk-login'), S.me ? '' : `<div class="login-bar">Log in to trade.<button class="btn btn-dark btn-sm" data-login>Log in</button></div>`);
   for (const m of ms) {
     const d = S.details[m.id] || {}, cnt = counterOf(m), p = S.me?.positions.find(x => x.marketId === m.id);
-    const sub = [cnt ? `<span class="live-count">● ${cnt.count} so far</span>` : '', kindShort(m), `${kfmt(m.volume)} traded`, m.last != null ? `last ${fp(m, m.last)}` : ''].filter(Boolean).join(' · ');
+    const sub = [cnt ? `<span class="live-count">● ${cnt.count} so far</span>` : '', kindOrFair(m), `${kfmt(m.volume)} traded`, m.last != null ? `last ${fp(m, m.last)}` : ''].filter(Boolean).join(' · ');
     setHTML($('#dh-' + m.id), `<a class="qlink desk-q" href="#/m/${m.id}">${esc(m.question)}</a><div class="sub">${sub}</div>
       ${S.me ? `<div class="desk-pos">${p?.qty ? `${p.qty > 0 ? 'Long' : 'Short'} <b>${Math.abs(p.qty)}</b> @ ${fp(m, Math.round(p.avg))}` : 'Flat'}${p ? ` · P&amp;L ${signed(pnlOf(p))}` : ''}</div>` : ''}`);
     setHTML($('#dk-' + m.id), `<button class="qbtn sell" data-dquick="SELL" data-mid="${m.id}" ${m.bid == null ? 'disabled' : ''}>Sell 1<b>${fp(m, m.bid)}</b></button>

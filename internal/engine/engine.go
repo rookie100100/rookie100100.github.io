@@ -63,16 +63,17 @@ const (
 )
 
 type User struct {
-	ID      int64      `json:"id"`
-	Name    string     `json:"name"`
-	Admin   bool       `json:"admin,omitempty"`
-	Tokens  []string   `json:"tokens"` // SHA-256 hashes of login cookies
-	PinSalt string     `json:"pinSalt,omitempty"`
-	PinHash string     `json:"pinHash,omitempty"` // SHA-256(salt + PIN)
-	Alias   string     `json:"alias,omitempty"`   // set while anonymous: shown instead of Name
-	Push    []*PushSub `json:"push,omitempty"`    // Web Push subscriptions, one per device
-	Notices []*Notice  `json:"notices,omitempty"` // messages from the admin, newest last
-	Created time.Time  `json:"created"`
+	ID       int64      `json:"id"`
+	Name     string     `json:"name"`
+	Admin    bool       `json:"admin,omitempty"`
+	Tokens   []string   `json:"tokens"` // SHA-256 hashes of login cookies
+	PinSalt  string     `json:"pinSalt,omitempty"`
+	PinHash  string     `json:"pinHash,omitempty"`  // SHA-256(salt + PIN)
+	Alias    string     `json:"alias,omitempty"`    // set while anonymous: shown instead of Name
+	Push     []*PushSub `json:"push,omitempty"`     // Web Push subscriptions, one per device
+	Notices  []*Notice  `json:"notices,omitempty"`  // messages from the admin, newest last
+	Reporter bool       `json:"reporter,omitempty"` // may post news (as the admin can)
+	Created  time.Time  `json:"created"`
 }
 
 type Series struct {
@@ -291,9 +292,11 @@ type Notice struct {
 	News     bool  `json:"news,omitempty"` // a news item (same id), maybe about MarketID
 }
 
-// News is an announcement from the admin to everyone, listed on the home page.
+// News is an announcement to everyone from the admin or a reporter (a trader
+// allowed to post news), listed on the home page.
 type News struct {
 	ID       int64     `json:"id"`
+	UserID   int64     `json:"userId,omitempty"` // the reporter; 0 for the admin
 	Text     string    `json:"text"`
 	MarketID int64     `json:"marketId,omitempty"` // the market it's about, if any
 	Time     time.Time `json:"time"`
@@ -303,7 +306,11 @@ const maxNews = 50
 
 // PostNews publishes a news item: a pop-up for every trader, a push for anyone
 // with notifications on, and an entry on the home page.
-func (x *Exchange) PostNews(text string, mid int64) error {
+func (x *Exchange) PostNews(uid int64, text string, mid int64) error {
+	by := x.users[uid]
+	if by == nil || !by.Admin && !by.Reporter {
+		return errors.New("You can't post news.")
+	}
 	text = strings.TrimSpace(text)
 	if text == "" || utf8.RuneCountInString(text) > 300 {
 		return errors.New("News is 1–300 characters.")
@@ -315,27 +322,34 @@ func (x *Exchange) PostNews(text string, mid int64) error {
 		}
 		url = fmt.Sprint("#/m/", mid)
 	}
-	n := &News{ID: x.id(), Text: text, MarketID: mid, Time: x.Now()}
+	n, title := &News{ID: x.id(), Text: text, MarketID: mid, Time: x.Now()}, "PEX news"
+	if !by.Admin {
+		n.UserID, title = uid, "PEX news from "+by.Public()
+	}
 	x.st.News = append(x.st.News, n)
 	x.st.News = x.st.News[max(0, len(x.st.News)-maxNews):]
 	x.dirty.News, x.dirty.Save = true, true
 	for _, u := range x.st.Users {
-		if u.Admin {
+		if u.Admin || u.ID == uid {
 			continue
 		}
 		u.Notices = append(u.Notices, &Notice{ID: n.ID, Text: text, Time: n.Time, MarketID: mid, News: true})
 		u.Notices = u.Notices[max(0, len(u.Notices)-20):]
 		x.touchUser(u.ID)
-		x.dirty.Notes = append(x.dirty.Notes, Note{u.ID, "PEX news", text, fmt.Sprint("news", n.ID), url})
+		x.dirty.Notes = append(x.dirty.Notes, Note{u.ID, title, text, fmt.Sprint("news", n.ID), url})
 	}
 	return nil
 }
 
 // DeleteNews takes a news item down, along with any pop-ups not yet dismissed.
-func (x *Exchange) DeleteNews(id int64) error {
+// Reporters can only take down their own.
+func (x *Exchange) DeleteNews(uid, id int64) error {
 	i := slices.IndexFunc(x.st.News, func(n *News) bool { return n.ID == id })
 	if i < 0 {
 		return errors.New("That news item is already gone.")
+	}
+	if u := x.users[uid]; u == nil || !u.Admin && x.st.News[i].UserID != uid {
+		return errors.New("You can only delete your own news.")
 	}
 	x.st.News = slices.Delete(x.st.News, i, i+1)
 	x.dirty.News, x.dirty.Save = true, true
@@ -350,13 +364,25 @@ func (x *Exchange) DeleteNews(id int64) error {
 }
 
 // NewsFeed lists the news, newest first.
-func (x *Exchange) NewsFeed() []*News {
-	out := slices.Clone(x.st.News)
-	slices.Reverse(out)
-	if out == nil {
-		out = []*News{}
+func (x *Exchange) NewsFeed() []NewsView {
+	out := []NewsView{}
+	for _, n := range slices.Backward(x.st.News) {
+		v := NewsView{ID: n.ID, Text: n.Text, MarketID: n.MarketID, Time: n.Time}
+		if n.UserID != 0 {
+			v.By = x.nameOf(n.UserID)
+		}
+		out = append(out, v)
 	}
 	return out
+}
+
+// NewsView is a news item as everyone sees it (By is empty for the admin's).
+type NewsView struct {
+	ID       int64     `json:"id"`
+	By       string    `json:"by,omitempty"`
+	Text     string    `json:"text"`
+	MarketID int64     `json:"marketId,omitempty"`
+	Time     time.Time `json:"time"`
 }
 
 // announce tells every trader except uid that market m has launched: a pop-up on
@@ -783,7 +809,7 @@ func (x *Exchange) SetAnon(uid int64, on bool) error {
 			u.Alias = "anon_" + string(b)
 		}
 	}
-	x.dirty.List, x.dirty.Chat, x.dirty.Save = true, true, true
+	x.dirty.List, x.dirty.Chat, x.dirty.News, x.dirty.Save = true, true, true, true
 	x.dirty.Users[uid] = true // also refreshes the leaderboard
 	for _, m := range x.st.Markets {
 		x.dirty.Markets[m.ID] = true

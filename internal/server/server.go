@@ -673,10 +673,10 @@ func (s *Server) cmd(w http.ResponseWriter, r *http.Request) {
 		}
 	case "admin.notice":
 		err = x.SendNotice(c.Name, c.Text)
-	case "admin.news":
-		err = x.PostNews(c.Text, c.MarketID)
-	case "admin.news.del":
-		err = x.DeleteNews(c.Value)
+	case "news":
+		err = x.PostNews(u.ID, c.Text, c.MarketID)
+	case "news.del":
+		err = x.DeleteNews(u.ID, c.Value)
 	case "notice.ack":
 		x.AckNotice(u.ID, c.Value)
 	case "push.sub":

@@ -432,15 +432,15 @@ func TestMult(t *testing.T) {
 }
 
 func TestNews(t *testing.T) {
-	x, _, m, admin, a, _ := setup(t)
+	x, _, m, admin, a, b := setup(t)
 	x.Drain()
-	if x.PostNews("  ", 0) == nil || x.PostNews("hi", 999) == nil {
+	if x.PostNews(admin, "  ", 0) == nil || x.PostNews(admin, "hi", 999) == nil {
 		t.Fatal("empty news or an unknown market should be refused")
 	}
-	if err := x.PostNews("First", 0); err != nil {
+	if err := x.PostNews(admin, "First", 0); err != nil {
 		t.Fatal(err)
 	}
-	if err := x.PostNews("Second", m.ID); err != nil {
+	if err := x.PostNews(admin, "Second", m.ID); err != nil {
 		t.Fatal(err)
 	}
 	f, d := x.NewsFeed(), x.Drain()
@@ -451,8 +451,23 @@ func TestNews(t *testing.T) {
 	if n := last(a); !n.News || n.MarketID != m.ID || len(x.MeView(admin).Notices) != 0 {
 		t.Fatalf("notice %+v", n)
 	}
-	if err := x.DeleteNews(f[0].ID); err != nil || len(x.NewsFeed()) != 1 || last(a).Text != "First" {
+	if err := x.DeleteNews(admin, f[0].ID); err != nil || len(x.NewsFeed()) != 1 || last(a).Text != "First" {
 		t.Fatalf("delete: %v", err)
+	}
+	// A trader can post only as a reporter, with or without a market.
+	if x.PostNews(b, "Mine", 0) == nil {
+		t.Fatal("ordinary traders can't post")
+	}
+	x.users[b].Reporter = true
+	if err := x.PostNews(b, "Mine", 0); err != nil {
+		t.Fatal(err)
+	}
+	f = x.NewsFeed()
+	if f[0].By != "bob_b" || f[1].By != "" || last(a).Text != "Mine" || last(b).Text != "First" {
+		t.Fatalf("reporter news: %+v", f)
+	}
+	if x.DeleteNews(b, f[1].ID) == nil || x.DeleteNews(a, f[0].ID) == nil || x.DeleteNews(b, f[0].ID) != nil {
+		t.Fatal("reporters delete their own news only")
 	}
 }
 

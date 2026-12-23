@@ -123,6 +123,7 @@ type Me struct {
 	Admin     bool           `json:"admin"`
 	RealName  string         `json:"realName"` // Name is what others see (the alias while anonymous)
 	Anon      bool           `json:"anon"`
+	Reporter  bool           `json:"reporter,omitempty"` // may post news
 	Orders    []*Order       `json:"orders"`
 	Positions []PositionView `json:"positions"`
 	PnL       float64        `json:"pnl"`
@@ -295,7 +296,7 @@ func (x *Exchange) MeView(uid int64) *Me {
 	if u == nil {
 		return nil
 	}
-	me := &Me{ID: u.ID, Name: u.Public(), RealName: u.Name, Anon: u.Alias != "", Admin: u.Admin, Orders: []*Order{}, Positions: []PositionView{}, RFQs: x.RFQsFor(uid), RFQTrades: []TraderTrade{}, Notices: []*Notice{}}
+	me := &Me{ID: u.ID, Name: u.Public(), RealName: u.Name, Anon: u.Alias != "", Admin: u.Admin, Reporter: u.Reporter, Orders: []*Order{}, Positions: []PositionView{}, RFQs: x.RFQsFor(uid), RFQTrades: []TraderTrade{}, Notices: []*Notice{}}
 	for _, n := range u.Notices {
 		if !n.Seen {
 			me.Notices = append(me.Notices, n)

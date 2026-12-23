@@ -250,7 +250,7 @@ function render() {
   const acked = S.acked || (S.acked = {}), nt = S.me?.notices?.find(n => !acked[n.id]), dn = $('#dlg-notice');
   if (nt && !dn.open) {
     dn.dataset.id = nt.id; dn.dataset.mid = nt.marketId || '';
-    $('#notice-title').textContent = nt.news ? '📰 News' : nt.marketId ? 'New market launched' : 'Message from the admin';
+    $('#notice-title').textContent = nt.news ? '📰 News' + (S.news?.find(n => n.id === nt.id)?.by ? ' from ' + S.news.find(n => n.id === nt.id).by : '') : nt.marketId ? 'New market launched' : 'Message from the admin';
     $('#notice-view').hidden = !nt.marketId; $('#notice-ok').textContent = nt.marketId || nt.news ? 'Dismiss' : 'Understood';
     $('#notice-text').textContent = nt.text; $('#notice-time').textContent = sydney(nt.time, { weekday: 'short', hour: 'numeric', minute: '2-digit' }); dn.showModal(); }
   maybeAskPush();
@@ -320,11 +320,23 @@ function seriesBlock(s, ms) {
     ${ms.filter(m => !m.word).sort((a, b) => ORDER[a.status] - ORDER[b.status] || (newestFirst ? b.id - a.id : a.id - b.id)).map(srow).join('')}
 </section>`;
 }
-const newsRow = n => `<div class="news-row"><span>${esc(n.text)}${S.byId[n.marketId] ? ` <a class="qlink" href="#/m/${n.marketId}">View market →</a>` : ''}</span><span class="muted">${sydney(n.time, { weekday: 'short', hour: 'numeric', minute: '2-digit' })}</span></div>`;
+const newsRow = n => `<div class="news-row"><span>${esc(n.text)}${S.byId[n.marketId] ? ` <a class="qlink" href="#/m/${n.marketId}">View market →</a>` : ''}</span><span class="muted">${n.by ? 'by ' + esc(n.by) + ' · ' : ''}${sydney(n.time, { weekday: 'short', hour: 'numeric', minute: '2-digit' })}</span></div>`;
+// The post-news form: in Admin, and on the home page for traders allowed to post.
+const NEWS_FORM = `<div class="panel"><h3>Post news</h3><form id="news-form" autocomplete="off"><label>Announce to everyone <span class="muted">(pops up for every trader, pushed if they have notifications on, and listed on the home page)</span><textarea id="nw-text" rows="2" maxlength="300" required></textarea></label>
+  <div class="inline"><select id="nw-mk" aria-label="Market (optional)"></select><button class="btn btn-sm btn-dark">Post news</button></div></form><div id="nw-list" style="margin-top:12px"></div></div>`;
+function syncNewsForm() {
+  const sel = $('#nw-mk'), was = sel?.value;
+  if (!sel) return;
+  setHTML(sel, `<option value="0">No market (optional)</option>${S.markets.filter(m => m.status !== 'REJECTED').map(m => `<option value="${m.id}">${esc(m.question)}</option>`).join('')}`);
+  if (was) sel.value = was;
+  if (!sel.value) sel.value = '0';
+  setHTML($('#nw-list'), (S.news || []).filter(n => S.me.admin || n.by === S.me.name).map(n => `<div class="news-row"><span>${esc(n.text)}</span><button class="btn btn-sm" data-newsdel="${n.id}">Delete</button></div>`).join(''));
+}
 function renderHome() {
   const v = $('#view');
-  if (v._h !== 'home') v.innerHTML = `<div class="mock-bar"><b>Mock money today</b> — all $ amounts are mock (tick $1, mock). Nothing is paid out.</div><div id="home-news"></div><div id="home-login"></div><div class="tabs" id="tabs"></div><div id="groups"></div>`, v._h = 'home';
+  if (v._h !== 'home') v.innerHTML = `<div class="mock-bar"><b>Mock money today</b> — all $ amounts are mock (tick $1, mock). Nothing is paid out.</div><div id="home-news"></div><div id="home-post"></div><div id="home-login"></div><div class="tabs" id="tabs"></div><div id="groups"></div>`, v._h = 'home';
   setHTML($('#home-news'), S.news?.length ? `<div class="news"><h3>📰 News</h3>${S.news.slice(0, 3).map(newsRow).join('')}${S.news.length > 3 ? `<details><summary class="muted">Older</summary>${S.news.slice(3).map(newsRow).join('')}</details>` : ''}</div>` : '');
+  setHTML($('#home-post'), S.me?.reporter ? NEWS_FORM : ''); syncNewsForm();
   setHTML($('#home-login'), S.me ? '' : `<div class="login-bar">Log in with your name to trade and propose markets.<button class="btn btn-dark btn-sm" data-login>Log in</button></div>`);
   const count = f => S.markets.filter(m => m.status !== 'REJECTED' && !settledExotic(m) && f(m)).length;
   const tabs = [['all', 'All', count(m => m.status !== 'PROPOSED')],
@@ -1193,19 +1205,14 @@ function renderAdmin() {
     v._h = 'admin';
     v.innerHTML = `<div class="page-h"><h1>Admin</h1><span><a class="btn btn-sm" href="${esc(withTok('/api/admin/trades.csv'))}">Trades CSV</a> <a class="btn btn-sm" href="${esc(withTok('/api/admin/positions.csv'))}">Positions CSV</a></span></div>
       <div class="panel"><h3>Categories</h3><form id="series-form" class="inline" style="margin-bottom:12px"><input id="series-name" placeholder="e.g. Exotics" style="width:200px"><button class="btn btn-sm btn-dark">Create category</button></form><div id="ad-series"></div></div>
-      <div class="panel"><h3>News</h3><form id="news-form" autocomplete="off"><label>Announce to everyone <span class="muted">(pops up for every trader, pushed if they have notifications on, and listed on the home page)</span><textarea id="nw-text" rows="2" maxlength="300" required></textarea></label>
-        <div class="inline"><select id="nw-mk"></select><button class="btn btn-sm btn-dark">Post news</button></div></form><div id="ad-news" style="margin-top:12px"></div></div>
+      ${NEWS_FORM}
       <div class="panel"><h3>Message a trader</h3><form id="notice-form" autocomplete="off"><div class="row2"><label>Trader<span class="pick-wrap"><input id="n-to" placeholder="firstname_lastname" autocomplete="off"><div class="pick-list" hidden></div></span></label><span></span></div>
         <label>Message <span class="muted">(pops up on their screen until they acknowledge it; pushed too if they have notifications on)</span><textarea id="n-text" rows="3" maxlength="1000"></textarea></label><button class="btn btn-sm btn-dark">Send</button></form></div>
       <div class="panel"><h3>Proposals</h3><div id="ad-props"></div></div>
       <div class="panel"><h3>All markets</h3><div id="ad-markets"></div></div>`;
   }
   const by = sid => S.markets.filter(m => m.seriesId === sid);
-  const sel = $('#nw-mk'), was = sel.value;
-  setHTML(sel, `<option value="0">No linked market</option>${S.markets.filter(m => m.status !== 'REJECTED').map(m => `<option value="${m.id}">${esc(m.question)}</option>`).join('')}`);
-  if (was) sel.value = was;
-  if (!sel.value) sel.value = '0';
-  setHTML($('#ad-news'), (S.news || []).map(n => `<div class="news-row"><span>${esc(n.text)}</span><button class="btn btn-sm" data-newsdel="${n.id}">Delete</button></div>`).join(''));
+  syncNewsForm();
   setHTML($('#ad-series'), S.series.length ? `<table><tr><th>Category (home order)</th><th>Markets</th><th>Actions</th></tr>${S.series.map((s, i) => {
     const ms = by(s.id), c = st => ms.filter(m => m.status === st).length;
     return `<tr><td><button class="btn btn-sm" data-smove="-1" data-sid="${s.id}" ${i ? '' : 'disabled'} title="Move up">↑</button> <button class="btn btn-sm" data-smove="1" data-sid="${s.id}" ${i < S.series.length - 1 ? '' : 'disabled'} title="Move down">↓</button> <b>${esc(s.name)}</b></td><td class="muted">${ms.length} · ${c('OPEN')} live</td>
@@ -1307,7 +1314,7 @@ document.addEventListener('click', async e => {
   if ('toticket' in ds) return $('#mk-ticket').scrollIntoView({ behavior: 'smooth', block: 'start' });
   if ('close' in ds) return t.closest('dialog').close();
   if (ds.cat) { S.cat = ds.cat; return render(); }
-  if (ds.newsdel) return act('admin.news.del', { value: +ds.newsdel }, 'Deleted');
+  if (ds.newsdel) return act('news.del', { value: +ds.newsdel }, 'Deleted');
   if (ds.desk) { location.hash = '#/desk/' + ds.desk; return; }
   if (ds.dcx) return act('cancelAll', { marketId: +ds.mid, side: ds.dcxside, level: +ds.dcx }, n => `Cancelled ${n}`);
   if (ds.dprice) { const m = S.byId[+ds.mid], inp = $('#dp-' + m.id); inp.value = m.kind === 'BINARY' ? ds.dprice : num(+ds.dprice / per(m)); inp.focus(); return; }
@@ -1415,7 +1422,7 @@ document.addEventListener('submit', async e => {
   }
   if (id === 'news-form') {
     e.preventDefault();
-    if (await act('admin.news', { text: $('#nw-text').value, marketId: +$('#nw-mk').value }, 'News posted') !== undefined) { $('#nw-text').value = ''; $('#nw-mk').value = '0'; }
+    if (await act('news', { text: $('#nw-text').value, marketId: +$('#nw-mk').value }, 'News posted') !== undefined) { $('#nw-text').value = ''; $('#nw-mk').value = '0'; }
     return;
   }
   if (id === 'notice-form') {

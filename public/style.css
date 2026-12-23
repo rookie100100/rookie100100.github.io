@@ -296,3 +296,6 @@ main:has(.desk) { max-width: none; }
 .bots pre { padding: 10px; overflow-x: auto; margin: 8px 0; }
 .offline { max-width: 1200px; margin: 12px auto 0; padding: 10px 16px; border: 1px solid #f3b4b4; border-radius: 8px; background: #fdecec; color: #a11; font-weight: 600; text-align: center; }
 .offline[hidden] { display: none; }
+/* Trading is back on: full colour, even for tabs still holding the old greyscale page. */
+html, dialog { filter: none !important; }
+.halted { display: none !important; }

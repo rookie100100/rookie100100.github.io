@@ -242,6 +242,7 @@ function render() {
   if (key !== lastRoute) { lastRoute = key; $('#view').innerHTML = ''; $('#view')._h = null; window.scrollTo(0, 0); }
   document.querySelectorAll('[data-nav]').forEach(a => a.classList.toggle('on', a.dataset.nav === r.page));
   $('#nav-admin').hidden = !S.me?.admin;
+  $('#btn-propose').textContent = S.me?.admin ? 'New market' : 'Propose market';
   renderUser();
   const acked = S.acked || (S.acked = {}), nt = S.me?.notices?.find(n => !acked[n.id]), dn = $('#dlg-notice');
   if (nt && !dn.open) {
@@ -319,18 +320,19 @@ function seriesBlock(s, ms) {
 function renderHome() {
   const v = $('#view');
   if (v._h !== 'home') v.innerHTML = `<div class="mock-bar"><b>Mock money today</b> — all $ amounts are mock (tick $1, mock). Nothing is paid out.</div><div id="home-login"></div><div class="tabs" id="tabs"></div><div id="groups"></div>`, v._h = 'home';
-  setHTML($('#home-login'), S.me ? '' : `<div class="login-bar">Log in to see your positions and vote on results.<button class="btn btn-dark btn-sm" data-login>Log in</button></div>`);
+  setHTML($('#home-login'), S.me ? '' : `<div class="login-bar">Log in with your name to trade and propose markets.<button class="btn btn-dark btn-sm" data-login>Log in</button></div>`);
   const count = f => S.markets.filter(m => m.status !== 'REJECTED' && !settledExotic(m) && f(m)).length;
   const tabs = [['all', 'All', count(m => m.status !== 'PROPOSED')],
     ...S.series.map(s => [String(s.id), s.name, count(m => m.seriesId === s.id && m.status !== 'PROPOSED')]),
-    ['other', 'Other', count(m => m.seriesId === 0 && m.status !== 'PROPOSED')]];
+    ['other', 'Other', count(m => m.seriesId === 0 && m.status !== 'PROPOSED')],
+    ['proposed', 'Proposed', count(m => m.status === 'PROPOSED')]];
   setHTML($('#tabs'), tabs.filter(([k, , c]) => k !== 'other' || c).map(([k, n, c]) => `<button class="tab ${S.cat === k ? 'on' : ''}" data-cat="${k}">${esc(n)}<span class="c">${c}</span></button>`).join(''));
   const list = visible();
   const groups = [...S.series, { id: 0, name: 'Other' }].map(s => ({ s, ms: list.filter(m => m.seriesId === s.id) })).filter(g => g.ms.length);
   const rank = g => Math.min(...g.ms.map(m => ORDER[m.status]));
   groups.sort((a, b) => rank(a) - rank(b)); // settled last, otherwise the admin's category order (stable sort)
   setHTML($('#groups'), groups.length ? groups.map(g => seriesBlock(g.s, g.ms)).join('')
-    : `<div class="empty">${S.cat === 'proposed' ? 'No proposals waiting.' : 'No markets here yet.'}</div>`);
+    : `<div class="empty">${S.cat === 'proposed' ? 'No proposals waiting.' : 'No markets here yet.'} <br><br><button class="btn" data-propose>Propose one</button></div>`);
 }
 
 // ---------------------------------------------------------------- market page
@@ -530,7 +532,7 @@ function renderTicket(m) {
   if (el._k === key) return updateTicket(m);
   el._k = key;
   if (m.status !== 'OPEN' && m.status !== 'AUCTION') {
-    el.innerHTML = `<div class="closed-note">${m.status === 'SETTLED' ? `Settled at <b>${m.kind === 'BINARY' ? (m.settle ? 'YES' : 'NO') : fp(m, m.settle)}</b>.` : 'Trading has stopped.'}</div>`;
+    el.innerHTML = `<div class="closed-note">${m.status === 'SETTLED' ? `Settled at <b>${m.kind === 'BINARY' ? (m.settle ? 'YES' : 'NO') : fp(m, m.settle)}</b>.` : 'Trading is not open.'}</div>`;
     return;
   }
   const unit = m.kind === 'BINARY' ? '¢' : '';

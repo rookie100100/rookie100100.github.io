@@ -660,6 +660,8 @@ func (s *Server) cmd(w http.ResponseWriter, r *http.Request) {
 		}
 	case "resolve":
 		err = x.ProposeResolution(u.ID, c.MarketID, c.Value)
+	case "settle":
+		err = x.SettleAlone(u.ID, c.MarketID, c.Value)
 	case "chat":
 		err = x.Say(u.ID, c.MarketID, c.Text)
 	case "react":

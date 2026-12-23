@@ -728,6 +728,11 @@ function renderResolution(m) {
         ? `<button class="btn btn-sm btn-green" data-resolve="100">Propose YES</button><button class="btn btn-sm btn-red" data-resolve="0">Propose NO</button>`
         : `<span class="inline"><input id="r-val" inputmode="decimal" placeholder="${isOpt(m) ? 'result, e.g. 42' : 'value'}"><button class="btn btn-sm btn-dark" data-resolve="">Propose</button></span>`}</div>`;
   }
+  if (S.me?.settler && unsettled && !base) {
+    h += `<div class="muted res-note">You can settle this now, without a vote. It's final: orders are cancelled and everyone is paid out.</div><div class="btns">${m.kind === 'BINARY'
+      ? `<button class="btn btn-sm btn-green" data-settle="100">Settle YES</button><button class="btn btn-sm btn-red" data-settle="0">Settle NO</button>`
+      : `<span class="inline"><input id="s-val" inputmode="decimal" placeholder="${isOpt(m) ? 'result, e.g. 42' : 'value'}"><button class="btn btn-sm btn-dark" data-settle="">Settle now</button></span>`}</div>`;
+  }
   const past = rs.filter(r => r !== live).reverse();
   if (past.length) h += `<details class="res-past"${live || canPropose ? '' : ' open'}><summary class="muted">Past proposals (${past.length})</summary>${past.map(r =>
     `<div class="mine-row"><span><b>${resText(m, r.value)}</b> by ${who(r.proposer)} · <span class="${r.status === 'AFFIRMED' ? 'pos' : r.status === 'DISPUTED' ? 'neg' : 'muted'}">${{ AFFIRMED: 'affirmed', DISPUTED: 'disputed', VOID: 'superseded' }[r.status]}</span>
@@ -1367,6 +1372,13 @@ document.addEventListener('click', async e => {
     if (value == null) return toast('Enter the result.', true);
     if (!confirm(`Propose that "${m.question}" resolves ${resText(m, value)}?`)) return;
     return act('resolve', { marketId: m.id, value }, 'Proposed — now it needs votes');
+  }
+  if ('settle' in ds) {
+    const m = S.byId[route().id];
+    const value = ds.settle !== '' ? +ds.settle : parsePrice(m, $('#s-val').value);
+    if (value == null) return toast('Enter the result.', true);
+    if (!confirm(`Settle "${m.question}" at ${resText(m, value)} now? This is final.`)) return;
+    return act('settle', { marketId: m.id, value }, 'Settled');
   }
   if (ds.tape) { S.tapeMine = ds.tape === 'mine'; return render(); }
   if (ds.notif) { askNotify(); enablePush(true); return render(); }

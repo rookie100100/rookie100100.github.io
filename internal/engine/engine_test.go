@@ -496,3 +496,24 @@ func TestBoundedNumeric(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestSettleAlone(t *testing.T) {
+	x, _, m, _, a, b := setup(t)
+	if x.SettleAlone(a, m.ID, 100) == nil {
+		t.Fatal("needs the Settler flag")
+	}
+	x.users[a].Settler = true
+	if x.SettleAlone(a, m.ID, 50) == nil || len(m.Resolutions) != 0 {
+		t.Fatal("binary must be YES/NO")
+	}
+	x.ProposeResolution(b, m.ID, 0)
+	if err := x.SettleAlone(a, m.ID, 100); err != nil {
+		t.Fatal(err)
+	}
+	if m.Status != Settled || *m.Settle != 100 || m.Resolutions[0].Status != ResVoid || m.Resolutions[1].Status != ResAffirmed {
+		t.Fatalf("settle: %v %+v", m.Status, m.Resolutions)
+	}
+	if x.SettleAlone(a, m.ID, 0) == nil {
+		t.Fatal("re-settling is for the admin")
+	}
+}

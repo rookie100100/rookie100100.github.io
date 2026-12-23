@@ -73,6 +73,7 @@ type User struct {
 	Push     []*PushSub `json:"push,omitempty"`     // Web Push subscriptions, one per device
 	Notices  []*Notice  `json:"notices,omitempty"`  // messages from the admin, newest last
 	Reporter bool       `json:"reporter,omitempty"` // may post news (as the admin can)
+	Settler  bool       `json:"settler,omitempty"`  // may settle a live market alone, without a vote
 	Created  time.Time  `json:"created"`
 }
 
@@ -1408,6 +1409,32 @@ func (x *Exchange) ProposeResolution(uid, mid int64, value int64) error {
 		Affirm: []int64{uid}, Dispute: []int64{}, Created: x.Now()})
 	x.touchMarket(m)
 	return nil
+}
+
+// SettleAlone settles a live market at once, without a vote, for a trader with
+// the Settler flag. It's kept as an affirmed resolution, so the market shows
+// who settled it. Correcting a settled market is left to the admin.
+func (x *Exchange) SettleAlone(uid, mid int64, value int64) error {
+	if u := x.users[uid]; u == nil || !u.Settler {
+		return errors.New("You can't settle markets on your own.")
+	}
+	m := x.markets[mid]
+	if m == nil {
+		return errors.New("Unknown market.")
+	}
+	if m.Status == Proposed || m.Status == Rejected || m.Status == Settled {
+		return fmt.Errorf("Can't settle a market that is %s.", strings.ToLower(string(m.Status)))
+	}
+	if u := x.markets[m.Of]; u != nil {
+		return fmt.Errorf("This settles automatically from \"%s\": settle it there.", u.Question)
+	}
+	if _, err := payoff(m, value); err != nil {
+		return err
+	}
+	x.voidVoting(m)
+	m.Resolutions = append(m.Resolutions, &Resolution{ID: x.id(), ProposerID: uid, Value: value, Status: ResAffirmed,
+		Affirm: []int64{uid}, Dispute: []int64{}, Created: x.Now()})
+	return x.Action(m.ID, "settle", value, nil)
 }
 
 // VoteResolution affirms or disputes the market's open resolution. Voting the

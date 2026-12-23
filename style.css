@@ -296,6 +296,12 @@ main:has(.desk) { max-width: none; }
 .bots pre { padding: 10px; overflow-x: auto; margin: 8px 0; }
 .offline { max-width: 1200px; margin: 12px auto 0; padding: 10px 16px; border: 1px solid #f3b4b4; border-radius: 8px; background: #fdecec; color: #a11; font-weight: 600; text-align: center; }
 .offline[hidden] { display: none; }
+.news { background: #eaf2ff; border-radius: 10px; padding: 12px 14px; margin-bottom: 14px; font-size: 14px; }
+.news h3 { font-size: 14px; margin-bottom: 4px; }
+.news-row { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; padding: 4px 0; overflow-wrap: anywhere; }
+.news-row > :last-child { flex: none; font-size: 12px; }
+.news summary { cursor: pointer; font-size: 12px; margin-top: 4px; }
+
 /* Trading is back on: full colour, even for tabs still holding the old greyscale page. */
 html, dialog { filter: none !important; }
 .halted { display: none !important; }

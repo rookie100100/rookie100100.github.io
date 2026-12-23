@@ -18,7 +18,9 @@ const ORDER = { OPEN: 0, AUCTION: 1, PENDING: 2, CLOSED: 3, SETTLED: 4, PROPOSED
 
 // ---------------------------------------------------------------- formatting
 const num = v => String(Number(v.toFixed(2)));
-const fp = (m, c) => c == null ? '—' : m.kind === 'BINARY' ? `${c}¢` : num(c / 100);
+// Stored price units per 1 as shown: 1 for Yes/No (cents), else 100 × the market's multiplier.
+const per = m => m.kind === 'BINARY' ? 1 : 100 * (m.mult || 1);
+const fp = (m, c) => c == null ? '—' : m.kind === 'BINARY' ? `${c}¢` : num(c / per(m));
 const money = c => (c < 0 ? '-' : '') + '$' + Math.abs(c / 100).toFixed(2);
 const signed = c => `<span class="${c > 0.5 ? 'pos' : c < -0.5 ? 'neg' : ''}">${c > 0.5 ? '+' : ''}${money(c)}</span>`;
 const kfmt = n => n >= 1000 ? num(n / 1000) + 'k' : String(n);
@@ -42,7 +44,7 @@ const tickTxt = m => `tick $${fp(m, m.tick)}`;
 const kindDesc = m => m.kind === 'BINARY' ? 'Pays $1 if YES'
   : m.kind === 'CALL' ? `Call, strike ${fp(m, m.strike)} · pays max(result − ${fp(m, m.strike)}, 0) · ${tickTxt(m)}`
   : m.kind === 'PUT' ? `Put, strike ${fp(m, m.strike)} · pays max(${fp(m, m.strike)} − result, 0) · ${tickTxt(m)}`
-  : `Pays the result · ${tickTxt(m)}`;
+  : m.mult > 1 ? `Pays the result × $${m.mult} · tick ${fp(m, m.tick)}` : `Pays the result · ${tickTxt(m)}`;
 const kindShort = m => m.word ? 'Word' : m.kind === 'BINARY' ? 'Yes/No' : m.kind === 'CALL' ? `Call ${fp(m, m.strike)}` : m.kind === 'PUT' ? `Put ${fp(m, m.strike)}` : 'Number';
 const isOpt = m => m.kind === 'CALL' || m.kind === 'PUT';
 const pill = m => `<span class="pill ${m.status}">${STATUS[m.status]}${m.status === 'AUCTION' && m.auctionEnds ? ` · <span data-ends="${m.auctionEnds}">${left(m.auctionEnds)}</span>` : ''}</span>`;
@@ -105,12 +107,13 @@ function connect() {
     S.me = d.me; S.series = d.series; S.lb = d.leaderboard; S.adminLogin = d.adminLogin;
     setMarkets(d.markets);
     S.details = {}; for (const x of d.details) S.details[x.id] = x;
-    S.chat = d.chat || [];
+    S.chat = d.chat || []; S.news = d.news || [];
     checkPings(); checkRFQs(); if (S.me && !S.pushOn) enablePush(false);
   });
   on('markets', d => { S.series = d.series; setMarkets(d.markets); });
   on('detail', d => { S.details[d.id] = d; });
   on('chat', d => { S.chat = d; checkPings(); });
+  on('news', d => { S.news = d; });
   on('me', d => { S.me = d; checkRFQs(); });
   on('leaderboard', d => {
     // Someone went anonymous (or back): cached trader pages may show old names.
@@ -184,7 +187,7 @@ function mini(m, w = 280, h = 56) {
   tr = tr.filter(p => ok(p[1]));
   if (tr.length) { tp = `M${x(tr[0][0])},${y(tr[0][1])}`; for (let i = 1; i < tr.length; i++) tp += `H${x(tr[i][0])}V${y(tr[i][1])}`; tp += `H${x(live ? t1 : tr[tr.length - 1][0])}`; }
   const ln = (dd, c, sw) => dd ? `<path d="${dd}" fill="none" stroke="${c}" stroke-width="${sw}" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>` : '';
-  const lab = v => m.kind === 'BINARY' ? Math.round(v) + '¢' : num(v / 100), hm = t => new Date(t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  const lab = v => m.kind === 'BINARY' ? Math.round(v) + '¢' : num(v / per(m)), hm = t => new Date(t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
   ax = `<div class="ax-y"><span>${lab(hi)}</span><span>${lab((lo + hi) / 2)}</span><span>${lab(lo)}</span></div><div class="ax-x"><span>${hm(t0)}</span><span>${live ? 'now' : hm(t1)}</span></div>`;
   const gl = [0, .5, 1].map(f => `<line x1="0" x2="${w}" y1="${y(lo + f * (hi - lo))}" y2="${y(lo + f * (hi - lo))}" stroke="#eef0f3" vector-effect="non-scaling-stroke"/>`).join('');
   return R(`${gl}<g fill="var(--blue)" fill-opacity=".06">${band}</g>${ln(steps('b'), 'var(--green)', 1.5)}${ln(steps('a'), 'var(--red)', 1.5)}${ln(tp, 'var(--blue)', 2)}`);
@@ -216,7 +219,7 @@ function chart(m) {
     return path;
   };
   const grid = [0, .25, .5, .75, 1].map(f => { const v = lo + f * (hi - lo), yy = y(v);
-    return `<line x1="${P.l}" x2="${W - P.r}" y1="${yy}" y2="${yy}" stroke="#eef0f3"/><text x="${W - P.r + 6}" y="${+yy + 4}" font-size="11" fill="#9aa3af">${m.kind === 'BINARY' ? Math.round(v) + '¢' : num(v / 100)}</text>`; }).join('');
+    return `<line x1="${P.l}" x2="${W - P.r}" y1="${yy}" y2="${yy}" stroke="#eef0f3"/><text x="${W - P.r + 6}" y="${+yy + 4}" font-size="11" fill="#9aa3af">${m.kind === 'BINARY' ? Math.round(v) + '¢' : num(v / per(m))}</text>`; }).join('');
   const maxQ = Math.max(1, ...tr.filter(p => ok(p[1])).map(p => p[2] || 1));
   const dots = tr.filter(p => ok(p[1])).map(p => `<circle cx="${x(p[0])}" cy="${y(p[1])}" r="${(3 + 3 * Math.sqrt((p[2] || 1) / maxQ)).toFixed(1)}" fill="var(--blue)" fill-opacity=".8" stroke="#fff" stroke-width="1"><title>${p[2] || 1} @ ${fp(m, p[1])} · ${clock(p[0])}</title></circle>`).join('');
   const key = (c, t, dot) => `<span><i style="background:${c}${dot ? ';border-radius:50%;height:8px' : ''}"></i>${t}</span>`;
@@ -247,8 +250,8 @@ function render() {
   const acked = S.acked || (S.acked = {}), nt = S.me?.notices?.find(n => !acked[n.id]), dn = $('#dlg-notice');
   if (nt && !dn.open) {
     dn.dataset.id = nt.id; dn.dataset.mid = nt.marketId || '';
-    $('#notice-title').textContent = nt.marketId ? 'New market launched' : 'Message from the admin';
-    $('#notice-view').hidden = !nt.marketId; $('#notice-ok').textContent = nt.marketId ? 'Dismiss' : 'Understood';
+    $('#notice-title').textContent = nt.news ? '📰 News' : nt.marketId ? 'New market launched' : 'Message from the admin';
+    $('#notice-view').hidden = !nt.marketId; $('#notice-ok').textContent = nt.marketId || nt.news ? 'Dismiss' : 'Understood';
     $('#notice-text').textContent = nt.text; $('#notice-time').textContent = sydney(nt.time, { weekday: 'short', hour: 'numeric', minute: '2-digit' }); dn.showModal(); }
   maybeAskPush();
   const nIn = (S.me?.rfqs || []).filter(q => q.to === S.me.id && q.status === 'OPEN').length;
@@ -317,9 +320,11 @@ function seriesBlock(s, ms) {
     ${ms.filter(m => !m.word).sort((a, b) => ORDER[a.status] - ORDER[b.status] || (newestFirst ? b.id - a.id : a.id - b.id)).map(srow).join('')}
 </section>`;
 }
+const newsRow = n => `<div class="news-row"><span>${esc(n.text)}${S.byId[n.marketId] ? ` <a class="qlink" href="#/m/${n.marketId}">View market →</a>` : ''}</span><span class="muted">${sydney(n.time, { weekday: 'short', hour: 'numeric', minute: '2-digit' })}</span></div>`;
 function renderHome() {
   const v = $('#view');
-  if (v._h !== 'home') v.innerHTML = `<div class="mock-bar"><b>Mock money today</b> — all $ amounts are mock (tick $1, mock). Nothing is paid out.</div><div id="home-login"></div><div class="tabs" id="tabs"></div><div id="groups"></div>`, v._h = 'home';
+  if (v._h !== 'home') v.innerHTML = `<div class="mock-bar"><b>Mock money today</b> — all $ amounts are mock (tick $1, mock). Nothing is paid out.</div><div id="home-news"></div><div id="home-login"></div><div class="tabs" id="tabs"></div><div id="groups"></div>`, v._h = 'home';
+  setHTML($('#home-news'), S.news?.length ? `<div class="news"><h3>📰 News</h3>${S.news.slice(0, 3).map(newsRow).join('')}${S.news.length > 3 ? `<details><summary class="muted">Older</summary>${S.news.slice(3).map(newsRow).join('')}</details>` : ''}</div>` : '');
   setHTML($('#home-login'), S.me ? '' : `<div class="login-bar">Log in with your name to trade and propose markets.<button class="btn btn-dark btn-sm" data-login>Log in</button></div>`);
   const count = f => S.markets.filter(m => m.status !== 'REJECTED' && !settledExotic(m) && f(m)).length;
   const tabs = [['all', 'All', count(m => m.status !== 'PROPOSED')],
@@ -557,7 +562,7 @@ function parsePrice(m, s) {
   if (String(s).trim() === '') return null;
   const v = Number(s);
   if (!isFinite(v)) return null;
-  return m.kind === 'BINARY' ? Math.round(v) : Math.round(v * 100);
+  return Math.round(v * per(m));
 }
 function updateTicket(m) {
   const T = S.ticket, f = $('#ticket-form');
@@ -586,7 +591,7 @@ function updateTicket(m) {
     if (m.kind === 'BINARY') {
       const cost = buy ? p * q : (100 - p) * q;
       sum = `<div><span>${buy ? 'Cost' : 'Risk'}</span><b>${money(cost)}</b></div><div><span>Payout if ${buy ? 'YES' : 'NO'}</span><b>${money(100 * q)}</b></div><div><span>Profit if right</span><b class="pos">${money(100 * q - cost)}</b></div>`;
-    } else sum = `<div><span>Notional</span><b>${money(p * q)}</b></div><div><span>P&amp;L per 1 move</span><b>$${q.toLocaleString()}</b></div>`;
+    } else sum = `<div><span>Notional</span><b>${money(p * q)}</b></div><div><span>P&amp;L per 1 move</span><b>$${(q * (m.mult || 1)).toLocaleString()}</b></div>`;
   }
   const exp = expiryDate();
   if (exp) sum += `<div><span>Expires</span><b>${clock(exp.getTime() - S.offset)}</b></div>`;
@@ -750,11 +755,11 @@ function renderMarketAdmin(m) {
     <label>Category<select id="a-s">${seriesOptions()}</select></label>${m.kind === 'BINARY' ? '' : `<label>Tick ($, max 100)<input id="a-t" type="number" step="0.01" min="0.01" max="100"></label>`}<button class="btn btn-sm" data-mact="edit">Save</button></div></details>`;
   el.innerHTML = h;
   $('#a-q').value = m.question; $('#a-d').value = m.description; $('#a-s').value = m.seriesId;
-  if ($('#a-t')) $('#a-t').value = num(m.tick / 100);
+  if ($('#a-t')) $('#a-t').value = num(m.tick / per(m));
 }
 const seriesOptions = () => `<option value="0">Other (no category)</option>` + S.series.map(s => `<option value="${s.id}">${esc(s.name)}</option>`).join('');
 async function marketAction(m, a) {
-  if (a === 'edit') return act('market.edit', { marketId: m.id, question: $('#a-q').value, description: $('#a-d').value, seriesId: +$('#a-s').value, tick: $('#a-t') ? Math.round(+$('#a-t').value * 100) : 0 }, 'Saved');
+  if (a === 'edit') return act('market.edit', { marketId: m.id, question: $('#a-q').value, description: $('#a-d').value, seriesId: +$('#a-s').value, tick: $('#a-t') ? Math.round(+$('#a-t').value * per(m)) : 0 }, 'Saved');
   let value = 0, action = a;
   if (a === 'void') { if (!confirm(`Void "${m.question}"? Open orders are cancelled, every position on it counts as $0 and it's hidden from everyone but admins.`)) return; action = 'reject'; }
   if (a === 'accept' && !confirm(`Settle "${m.question}" at the proposed result now?`)) return;
@@ -817,7 +822,7 @@ function syncRFQForm(reset) {
   $('#q-custom').hidden = !!m;
   $('#q-tick-l').textContent = kind === 'BINARY' ? 'Tick (¢)' : 'Tick ($)';
   $('#q-bid').placeholder = 'bid' + u; $('#q-ask').placeholder = 'ask' + u;
-  if (reset || !$('#q-tick').value) $('#q-tick').value = m ? (m.kind === 'BINARY' ? m.tick : num(m.tick / 100)) : 1;
+  if (reset || !$('#q-tick').value) $('#q-tick').value = m ? num(m.tick / per(m)) : 1;
 }
 // Rebuilding a list would wipe half-typed prices; carry them over.
 function keepInputs(sel, fn) {
@@ -1165,7 +1170,7 @@ function renderBots() {
       <p>Log in: <code>POST ${base}/api/login</code> with <code>{"name","pin"}</code>. Send the returned <code>data.token</code> as <code>Authorization: Bearer …</code>.</p>
       <p>Stream (Server-Sent Events): <code>GET ${base}/api/stream?bot=1&amp;t=TOKEN</code>. You get a <code>snapshot</code>, then <code>book</code>, <code>trades</code>, <code>fills</code> (yours), <code>me</code> (your orders and positions) and <code>markets</code>.</p>
       <p>Missed fills after a reconnect: <code>GET /api/fills?since=SEQ</code>, where SEQ is the last <code>seq</code> you saw.</p></div>
-    <div class="panel bots"><h3>Commands</h3><p><code>POST /api/cmd</code> with JSON. Prices are integers: cents for Yes/No, value × 100 otherwise.</p>
+    <div class="panel bots"><h3>Commands</h3><p><code>POST /api/cmd</code> with JSON. Prices are integers: cents for Yes/No, value × 100 otherwise (value × 100 × <code>mult</code> on markets that have a <code>mult</code>: with 100, 4.92 is 49200).</p>
       <pre>{"op":"order","marketId":1,"side":"BUY","price":42,"qty":1,
  "clientId":"a1","tif":"IOC","postOnly":false}
 {"op":"replace","orderId":9,"price":43,"qty":1}
@@ -1188,12 +1193,19 @@ function renderAdmin() {
     v._h = 'admin';
     v.innerHTML = `<div class="page-h"><h1>Admin</h1><span><a class="btn btn-sm" href="${esc(withTok('/api/admin/trades.csv'))}">Trades CSV</a> <a class="btn btn-sm" href="${esc(withTok('/api/admin/positions.csv'))}">Positions CSV</a></span></div>
       <div class="panel"><h3>Categories</h3><form id="series-form" class="inline" style="margin-bottom:12px"><input id="series-name" placeholder="e.g. Exotics" style="width:200px"><button class="btn btn-sm btn-dark">Create category</button></form><div id="ad-series"></div></div>
+      <div class="panel"><h3>News</h3><form id="news-form" autocomplete="off"><label>Announce to everyone <span class="muted">(pops up for every trader, pushed if they have notifications on, and listed on the home page)</span><textarea id="nw-text" rows="2" maxlength="300" required></textarea></label>
+        <div class="inline"><select id="nw-mk"></select><button class="btn btn-sm btn-dark">Post news</button></div></form><div id="ad-news" style="margin-top:12px"></div></div>
       <div class="panel"><h3>Message a trader</h3><form id="notice-form" autocomplete="off"><div class="row2"><label>Trader<span class="pick-wrap"><input id="n-to" placeholder="firstname_lastname" autocomplete="off"><div class="pick-list" hidden></div></span></label><span></span></div>
         <label>Message <span class="muted">(pops up on their screen until they acknowledge it; pushed too if they have notifications on)</span><textarea id="n-text" rows="3" maxlength="1000"></textarea></label><button class="btn btn-sm btn-dark">Send</button></form></div>
       <div class="panel"><h3>Proposals</h3><div id="ad-props"></div></div>
       <div class="panel"><h3>All markets</h3><div id="ad-markets"></div></div>`;
   }
   const by = sid => S.markets.filter(m => m.seriesId === sid);
+  const sel = $('#nw-mk'), was = sel.value;
+  setHTML(sel, `<option value="0">No linked market</option>${S.markets.filter(m => m.status !== 'REJECTED').map(m => `<option value="${m.id}">${esc(m.question)}</option>`).join('')}`);
+  if (was) sel.value = was;
+  if (!sel.value) sel.value = '0';
+  setHTML($('#ad-news'), (S.news || []).map(n => `<div class="news-row"><span>${esc(n.text)}</span><button class="btn btn-sm" data-newsdel="${n.id}">Delete</button></div>`).join(''));
   setHTML($('#ad-series'), S.series.length ? `<table><tr><th>Category (home order)</th><th>Markets</th><th>Actions</th></tr>${S.series.map((s, i) => {
     const ms = by(s.id), c = st => ms.filter(m => m.status === st).length;
     return `<tr><td><button class="btn btn-sm" data-smove="-1" data-sid="${s.id}" ${i ? '' : 'disabled'} title="Move up">↑</button> <button class="btn btn-sm" data-smove="1" data-sid="${s.id}" ${i < S.series.length - 1 ? '' : 'disabled'} title="Move down">↓</button> <b>${esc(s.name)}</b></td><td class="muted">${ms.length} · ${c('OPEN')} live</td>
@@ -1295,9 +1307,10 @@ document.addEventListener('click', async e => {
   if ('toticket' in ds) return $('#mk-ticket').scrollIntoView({ behavior: 'smooth', block: 'start' });
   if ('close' in ds) return t.closest('dialog').close();
   if (ds.cat) { S.cat = ds.cat; return render(); }
+  if (ds.newsdel) return act('admin.news.del', { value: +ds.newsdel }, 'Deleted');
   if (ds.desk) { location.hash = '#/desk/' + ds.desk; return; }
   if (ds.dcx) return act('cancelAll', { marketId: +ds.mid, side: ds.dcxside, level: +ds.dcx }, n => `Cancelled ${n}`);
-  if (ds.dprice) { const m = S.byId[+ds.mid], inp = $('#dp-' + m.id); inp.value = m.kind === 'BINARY' ? ds.dprice : num(+ds.dprice / 100); inp.focus(); return; }
+  if (ds.dprice) { const m = S.byId[+ds.mid], inp = $('#dp-' + m.id); inp.value = m.kind === 'BINARY' ? ds.dprice : num(+ds.dprice / per(m)); inp.focus(); return; }
   if (ds.dquick) {
     const m = S.byId[+ds.mid], price = ds.dquick === 'BUY' ? m.ask : m.bid;
     if (price == null) return;
@@ -1310,13 +1323,13 @@ document.addEventListener('click', async e => {
     const m = S.byId[+ds.trade];
     Object.assign(S.ticket, { mid: m.id, side: ds.side, price: '' });
     const p = ds.side === 'BUY' ? m.ask : m.bid;
-    if (p != null && m.status === 'OPEN') S.ticket.price = m.kind === 'BINARY' ? String(p) : num(p / 100);
+    if (p != null && m.status === 'OPEN') S.ticket.price = m.kind === 'BINARY' ? String(p) : num(p / per(m));
     location.hash = `#/m/${m.id}`;
     return;
   }
   if (ds.price && t.matches('tr')) {
     const m = S.byId[route().id];
-    S.ticket.price = m.kind === 'BINARY' ? ds.price : num(+ds.price / 100);
+    S.ticket.price = m.kind === 'BINARY' ? ds.price : num(+ds.price / per(m));
     S.ticket.side = ds.side;
     if ($('#t-price')) $('#t-price').value = S.ticket.price;
     if (phone()) $('#mk-ticket').scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -1336,7 +1349,7 @@ document.addEventListener('click', async e => {
     if (p == null) p = headline(m) ?? (m.kind === 'BINARY' ? 50 : 0);
     else p += +ds.step * m.tick;
     if (m.max > m.min) p = Math.min(m.max, Math.max(m.min, p));
-    S.ticket.price = m.kind === 'BINARY' ? String(p) : num(p / 100);
+    S.ticket.price = m.kind === 'BINARY' ? String(p) : num(p / per(m));
     $('#t-price').value = S.ticket.price;
     return updateTicket(m);
   }
@@ -1400,6 +1413,11 @@ document.addEventListener('submit', async e => {
     catch (err) { if (S.me) toast(err.message, true); }
     return;
   }
+  if (id === 'news-form') {
+    e.preventDefault();
+    if (await act('admin.news', { text: $('#nw-text').value, marketId: +$('#nw-mk').value }, 'News posted') !== undefined) { $('#nw-text').value = ''; $('#nw-mk').value = '0'; }
+    return;
+  }
   if (id === 'notice-form') {
     e.preventDefault();
     if (await act('admin.notice', { name: $('#n-to').value, text: $('#n-text').value }, 'Sent')) { $('#n-text').value = ''; }
@@ -1418,8 +1436,8 @@ document.addEventListener('submit', async e => {
   }
   if (id === 'rfq-form') {
     e.preventDefault();
-    const mid = +$('#q-mk').value, m = S.byId[mid], kind = mid ? m.kind : $('#q-kind').value, pk = { kind };
-    const tick = kind === 'BINARY' ? Math.round(+$('#q-tick').value) : Math.round(+$('#q-tick').value * 100);
+    const mid = +$('#q-mk').value, m = S.byId[mid], kind = mid ? m.kind : $('#q-kind').value, pk = { kind, mult: m?.mult };
+    const tick = Math.round(+$('#q-tick').value * per(pk));
     const name = $('#q-to').value.trim().toLowerCase(), whom = S.lb.find(r => !r.anon && r.name === name && r.id !== S.me.id);
     if (!whom) return toast(name ? `No trader called ${name}.` : 'Pick a trader.', true);
     const rfq = { to: whom.id, marketId: mid, question: $('#q-q').value, kind, tick, qty: Math.floor(+$('#q-qty').value), text: $('#q-msg').value, mins: +$('#q-mins').value };

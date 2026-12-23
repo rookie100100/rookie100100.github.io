@@ -961,8 +961,12 @@ type MarketSpec struct {
 	// Binary markets are always 0..100 and options are never bounded.
 }
 
-// MaxTick caps a market's tick size (cents).
-const MaxTick = 10_00
+// MaxTick caps the tick size (cents) of a proposed market; the admin can edit
+// a market's tick up to MaxAdminTick.
+const (
+	MaxTick      = 10_00
+	MaxAdminTick = 100_00
+)
 
 // Propose adds a market. It opens straight away; no approval needed.
 func (x *Exchange) Propose(uid int64, sp MarketSpec) (*Market, error) {
@@ -1037,8 +1041,8 @@ func (x *Exchange) Edit(mid int64, question, description string, seriesID, tick 
 		if m.Kind == Binary {
 			return errors.New("Yes / No markets always trade in 1¢ ticks.")
 		}
-		if tick < 1 || tick > MaxTick {
-			return errors.New("The tick size must be between $0.01 and $10.")
+		if tick < 1 || tick > MaxAdminTick {
+			return errors.New("The tick size must be between $0.01 and $100.")
 		}
 		if m.Strike%tick != 0 {
 			return errors.New("The strike must be on the new tick size.")

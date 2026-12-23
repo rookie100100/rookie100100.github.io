@@ -98,6 +98,10 @@ func (x *Exchange) touchRFQ(r *RFQ) {
 // RequestQuote sends an RFQ from uid.
 func (x *Exchange) RequestQuote(uid int64, q RFQReq) (*RFQ, error) {
 	to := x.users[q.To]
+	maxTick := int64(MaxTick)
+	if m := x.markets[q.MarketID]; m != nil {
+		maxTick = max(maxTick, m.Tick) // the admin may have set a coarser one
+	}
 	switch {
 	case x.users[uid] == nil:
 		return nil, errors.New("Log in first.")
@@ -107,8 +111,8 @@ func (x *Exchange) RequestQuote(uid int64, q RFQReq) (*RFQ, error) {
 		return nil, errors.New("You can't ask yourself.")
 	case q.Qty < 1 || q.Qty > MaxPosition:
 		return nil, fmt.Errorf("Size must be 1–%d.", MaxPosition)
-	case q.Tick < 1 || q.Tick > MaxTick:
-		return nil, errors.New("The tick size must be between 0.01 and 10.")
+	case q.Tick < 1 || q.Tick > maxTick:
+		return nil, fmt.Errorf("The tick size must be between 0.01 and %d.", maxTick/100)
 	case q.Mins < 0 || q.Mins > 24*60:
 		return nil, errors.New("Requests can stay open for at most a day.")
 	case utf8.RuneCountInString(strings.TrimSpace(q.Text)) > maxRFQText:

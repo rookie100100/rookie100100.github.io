@@ -747,7 +747,7 @@ function renderMarketAdmin(m) {
   }
   h += `<details><summary class="muted" style="cursor:pointer;font-size:13px">Edit question, resolution criteria, category</summary><div style="margin-top:10px">
     <label>Question<input id="a-q"></label><label>Resolution criteria<textarea id="a-d" rows="5"></textarea></label>
-    <label>Category<select id="a-s">${seriesOptions()}</select></label>${m.kind === 'BINARY' ? '' : `<label>Tick ($, max 10)<input id="a-t" type="number" step="0.01" min="0.01" max="10"></label>`}<button class="btn btn-sm" data-mact="edit">Save</button></div></details>`;
+    <label>Category<select id="a-s">${seriesOptions()}</select></label>${m.kind === 'BINARY' ? '' : `<label>Tick ($, max 100)<input id="a-t" type="number" step="0.01" min="0.01" max="100"></label>`}<button class="btn btn-sm" data-mact="edit">Save</button></div></details>`;
   el.innerHTML = h;
   $('#a-q').value = m.question; $('#a-d').value = m.description; $('#a-s').value = m.seriesId;
   if ($('#a-t')) $('#a-t').value = num(m.tick / 100);

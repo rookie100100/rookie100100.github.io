@@ -137,6 +137,17 @@ func TestTickCapAndEdit(t *testing.T) {
 	if err := x.Edit(m.ID, m.Question, "", 0, 50); err != nil || m.Tick != 50 {
 		t.Fatalf("finer tick: %v %d", err, m.Tick)
 	}
+	n, _ := x.Propose(alice, MarketSpec{Question: "How many rides?", Kind: Numeric, Tick: 100})
+	if err := x.Edit(n.ID, n.Question, "", 0, 50_00); err != nil || n.Tick != 50_00 {
+		t.Fatalf("admin tick over the proposal cap: %v %d", err, n.Tick)
+	}
+	bob := x.byName["bob_b"].ID
+	if _, err := x.RequestQuote(alice, RFQReq{To: bob, MarketID: n.ID, Tick: 50_00, Qty: 1}); err != nil {
+		t.Fatalf("rfq at the market's tick: %v", err)
+	}
+	if _, err := x.RequestQuote(alice, RFQReq{To: bob, Question: "Custom one?", Kind: Numeric, Tick: 50_00, Qty: 1}); err == nil {
+		t.Fatal("custom rfq tick over cap should fail")
+	}
 }
 
 func TestLogin(t *testing.T) {

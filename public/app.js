@@ -44,7 +44,7 @@ const tickTxt = m => `tick $${fp(m, m.tick)}`;
 const kindDesc = m => m.kind === 'BINARY' ? 'Pays $1 if YES'
   : m.kind === 'CALL' ? `Call, strike ${fp(m, m.strike)} · pays max(result − ${fp(m, m.strike)}, 0) · ${tickTxt(m)}`
   : m.kind === 'PUT' ? `Put, strike ${fp(m, m.strike)} · pays max(${fp(m, m.strike)} − result, 0) · ${tickTxt(m)}`
-  : m.legs ? `Pays ${spreadName(m)}, can be negative · ${tickTxt(m)}`
+  : m.legs ? m.mult > 1 ? `Pays (${spreadName(m)}) × $${m.mult}, can be negative · tick ${fp(m, m.tick)}` : `Pays ${spreadName(m)}, can be negative · ${tickTxt(m)}`
   : m.mult > 1 ? `Pays the result × $${m.mult} · tick ${fp(m, m.tick)}` : `Pays the result · ${tickTxt(m)}`;
 const kindShort = m => m.word ? 'Word' : m.kind === 'BINARY' ? 'Yes/No' : m.kind === 'CALL' ? `Call ${fp(m, m.strike)}` : m.kind === 'PUT' ? `Put ${fp(m, m.strike)}` : 'Number';
 const isOpt = m => m.kind === 'CALL' || m.kind === 'PUT';
@@ -60,9 +60,9 @@ function headline(m) {
 // A spread pays its first leg's result minus its second's. Each leg's fair is
 // its settlement, mid or last, whichever it shows.
 const spreadName = m => m.legs.map(l => esc(l.name)).join(' − ');
-const legFair = l => { const u = S.byId[l.marketId]; return u ? headline(u) : null; };
-function spreadFair(m) { const [a, b] = m.legs.map(legFair); return a == null || b == null ? null : a - b; }
-const kindOrFair = m => m.legs ? `Fair ${fp(m, spreadFair(m))} (${m.legs.map(l => `${esc(l.name)} ${fp(m, legFair(l))}`).join(' − ')})` : kindShort(m);
+const legFair = (m, l) => { const u = S.byId[l.marketId], h = u ? headline(u) : null; return h == null ? null : h / per(u) * per(m); }; // in m's price units
+function spreadFair(m) { const [a, b] = m.legs.map(l => legFair(m, l)); return a == null || b == null ? null : a - b; }
+const kindOrFair = m => m.legs ? `Fair ${fp(m, spreadFair(m))} (${m.legs.map(l => `${esc(l.name)} ${fp(m, legFair(m, l))}`).join(' − ')})` : kindShort(m);
 // iPhone's decimal keypad has no minus key, so spreads get the full keyboard.
 const keypad = m => m?.legs ? 'text' : 'decimal';
 function mark(m) {
@@ -755,7 +755,7 @@ function renderResolution(m) {
 function renderLegs(m) {
   const el = $('#mk-legs');
   el.hidden = !m.legs;
-  setHTML(el, !m.legs ? '' : `<h3>Fair value</h3>${m.legs.map(l => { const u = S.byId[l.marketId]; return `<a class="sib" href="#/m/${l.marketId}"><span><b>${esc(l.name)}</b>${u ? ' · ' + esc(u.question) : ''}</span><b>${fp(m, legFair(l))}</b></a>`; }).join('')}
+  setHTML(el, !m.legs ? '' : `<h3>Fair value</h3>${m.legs.map(l => { const u = S.byId[l.marketId]; return `<a class="sib" href="#/m/${l.marketId}"><span><b>${esc(l.name)}</b>${u ? ' · ' + esc(u.question) : ''}</span><b>${fp(m, legFair(m, l))}</b></a>`; }).join('')}
     <div class="sib"><span><b>${spreadName(m)}</b></span><b>${fp(m, spreadFair(m))}</b></div>
     <div class="muted res-note">Fairs are the mid of each market, or its last trade if one side is empty.</div>`);
 }

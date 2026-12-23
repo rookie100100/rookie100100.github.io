@@ -404,3 +404,29 @@ func TestBotOrders(t *testing.T) {
 		t.Fatal("failed replace should keep the old order")
 	}
 }
+
+func TestBoundedNumeric(t *testing.T) {
+	x, _, _, _, a, b := setup(t)
+	if _, err := x.Propose(a, MarketSpec{Question: "Rating off tick?", Kind: Numeric, Max: 5_01, Tick: 10}); err == nil {
+		t.Fatal("bounds off the tick should be refused")
+	}
+	m, err := x.Propose(a, MarketSpec{Question: "What rating?", Kind: Numeric, Max: 5_00, Tick: 1})
+	if err != nil || m.Min != 0 || m.Max != 5_00 {
+		t.Fatalf("propose: %v %+v", err, m)
+	}
+	for _, p := range []int64{-1, 5_01} {
+		if _, err := x.PlaceOrder(a, OrderReq{MarketID: m.ID, Side: Buy, Price: p, Qty: 1}); err == nil {
+			t.Fatalf("price %d should be refused", p)
+		}
+		if err := x.ProposeResolution(a, m.ID, p); err == nil {
+			t.Fatalf("result %d should be refused", p)
+		}
+	}
+	order(t, x, a, m, Buy, 0, 1, false)
+	if q, err := x.Quote(b, QuoteReq{MarketID: m.ID, Theo: 4_95, Spread: 20, Qty: 1}); err != nil || q.Bid != 4_85 || q.Ask != 5_00 {
+		t.Fatalf("quote should be clamped: %v %+v", err, q)
+	}
+	if err := x.ProposeResolution(a, m.ID, 4_87); err != nil {
+		t.Fatal(err)
+	}
+}

@@ -957,7 +957,8 @@ type MarketSpec struct {
 	Max         int64  `json:"max"`
 	Tick        int64  `json:"tick"`
 	Strike      int64  `json:"strike"` // CALL/PUT
-	// Min/Max are only used by binary markets (0..100); others are unbounded.
+	// A NUMERIC market is bounded to Min..Max if Max > Min, else unbounded.
+	// Binary markets are always 0..100 and options are never bounded.
 }
 
 // MaxTick caps a market's tick size (cents).
@@ -990,7 +991,11 @@ func (x *Exchange) Propose(uid int64, sp MarketSpec) (*Market, error) {
 		if sp.Tick <= 0 {
 			return nil, errors.New("Enter a tick size.")
 		}
-		sp.Min, sp.Max = 0, 0
+		if sp.Max <= sp.Min {
+			sp.Min, sp.Max = 0, 0
+		} else if sp.Min%sp.Tick != 0 || sp.Max%sp.Tick != 0 || abs(sp.Min) > MaxPrice || abs(sp.Max) > MaxPrice {
+			return nil, errors.New("The bounds must be on the tick.")
+		}
 	case Call, Put:
 		if sp.Tick <= 0 || sp.Strike%sp.Tick != 0 || abs(sp.Strike) > MaxPrice {
 			return nil, errors.New("Options need a tick size, with the strike on the tick.")
@@ -1193,6 +1198,9 @@ func (x *Exchange) PnL(p *Position, m *Market) float64 {
 // payoff turns a settlement input into the price a contract pays. Options are
 // settled with the result; the payoff is worked out here.
 func payoff(m *Market, value int64) (int64, error) {
+	if err := m.inBounds(value); err != nil {
+		return 0, err
+	}
 	switch m.Kind {
 	case Call:
 		value = max(value-m.Strike, 0)
@@ -1206,6 +1214,19 @@ func payoff(m *Market, value int64) (int64, error) {
 		return 0, errors.New("Binary markets settle YES or NO.")
 	}
 	return value, nil
+}
+
+// bounded says whether a NUMERIC market has a fixed range (e.g. a 0–5 rating).
+func (m *Market) bounded() bool { return m.Kind == Numeric && m.Max > m.Min }
+
+// inBounds refuses prices and results outside a bounded market's range.
+func (m *Market) inBounds(vs ...int64) error {
+	for _, v := range vs {
+		if m.bounded() && (v < m.Min || v > m.Max) {
+			return fmt.Errorf("This market runs from %s to %s.", FmtPrice(m, m.Min), FmtPrice(m, m.Max))
+		}
+	}
+	return nil
 }
 
 // Counted says whether a market has a live counter: a NUMERIC count that
@@ -1392,6 +1413,9 @@ func (x *Exchange) PlaceOrder(uid int64, r OrderReq) (*OrderResult, error) {
 		return nil, errors.New(`tif must be "GTC" or "IOC".`)
 	case r.TIF == "IOC" && (r.PostOnly || m.Status == Auction):
 		return nil, errors.New("IOC can't be post-only or go in an auction.")
+	}
+	if err := m.inBounds(r.Price); err != nil {
+		return nil, err
 	}
 	if r.PostOnly {
 		if book := opposite(m, r.Side); len(book) > 0 && m.Status == Open && crosses(&Order{Side: r.Side, Price: r.Price}, book[0].Price) {
@@ -1916,6 +1940,8 @@ func (x *Exchange) Quote(uid int64, r QuoteReq) (*QuoteResult, error) {
 	ask := -floorTo(-2*r.Theo-r.Spread, 2*m.Tick) / 2
 	if m.Kind == Binary {
 		bid, ask = max(bid, 0), min(ask, 100)
+	} else if m.bounded() {
+		bid, ask = max(bid, m.Min), min(ask, m.Max)
 	}
 	if bid >= ask {
 		return nil, errors.New("Spread is too tight for this market's tick.")

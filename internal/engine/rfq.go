@@ -221,6 +221,9 @@ func (x *Exchange) checkQuote(r *RFQ, bid, ask int64) error {
 	case abs(bid) > MaxPrice || abs(ask) > MaxPrice:
 		return errors.New("That price is too large.")
 	}
+	if m := x.markets[r.MarketID]; m != nil {
+		return m.inBounds(bid, ask)
+	}
 	return nil
 }
 

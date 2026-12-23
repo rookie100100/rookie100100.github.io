@@ -294,10 +294,5 @@ main:has(.desk) { max-width: none; }
 .bots code, .bots pre { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12.5px; background: var(--bg2, rgba(127,127,127,.1)); border-radius: 4px; }
 .bots code { padding: 1px 4px; word-break: break-all; }
 .bots pre { padding: 10px; overflow-x: auto; margin: 8px 0; }
-
-/* Trading stopped (Dec 11): the whole site in greyscale. */
-html { filter: grayscale(1); }
 .offline { max-width: 1200px; margin: 12px auto 0; padding: 10px 16px; border: 1px solid #f3b4b4; border-radius: 8px; background: #fdecec; color: #a11; font-weight: 600; text-align: center; }
 .offline[hidden] { display: none; }
-.halted { max-width: 1200px; margin: 12px auto 0; padding: 10px 16px; border: 1px solid #ccc; border-radius: 8px; background: #f2f2f2; color: #333; font-weight: 600; text-align: center; }
-dialog { filter: grayscale(1); }

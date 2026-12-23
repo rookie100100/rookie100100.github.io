@@ -1964,21 +1964,3 @@ func (x *Exchange) dropSlides() {
 		}
 	}
 }
-
-// Halt stops all trading (Dec 11): every live market is closed with its book
-// cleared and every live RFQ is cancelled. Settled markets and voting stay.
-func (x *Exchange) Halt() {
-	for _, m := range x.markets {
-		if m.Status == Open || m.Status == Auction || m.Status == Pending {
-			x.clearBook(m)
-			m.Status, m.AuctionEnds = Closed, nil
-			x.dirty.List, x.dirty.Save = true, true
-		}
-	}
-	for _, r := range x.st.RFQs {
-		if r.live() {
-			r.Status = RFQCanceled
-			x.touchRFQ(r)
-		}
-	}
-}

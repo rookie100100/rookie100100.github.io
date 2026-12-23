@@ -37,18 +37,19 @@
       <nav class="links">
         <a href="#/" data-nav="home">Markets</a>
         <a href="#/trades" data-nav="trades">Trades</a>
-        <a href="#/rfq" data-nav="rfq" hidden>RFQ<span id="rfq-badge"></span></a>
+        <a href="#/rfq" data-nav="rfq">RFQ<span id="rfq-badge"></span></a>
         <a href="#/desk" data-nav="desk" class="desk-link">Multiview</a>
         <a href="#/portfolio" data-nav="portfolio">Portfolio</a>
         <a href="#/leaderboard" data-nav="leaderboard">Leaderboard</a>
         <a href="#/bots" data-nav="bots">Bots</a>
         <a href="#/admin" data-nav="admin" id="nav-admin" hidden>Admin</a>
+        <a href="#" class="nav-propose" data-propose>Propose</a>
       </nav>
+      <button class="btn btn-dark" id="btn-propose">Propose market</button>
       <div id="userbox"></div>
     </div>
   </header>
   <div class="offline" id="offline" hidden>Can't reach the server right now: it may be down. Retrying automatically…</div>
-  <div class="halted">Trading has stopped. Markets are closed; results still settle by vote.</div>
   <main id="view"></main>
 
   <dialog id="dlg-login" class="dlg">

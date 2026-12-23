@@ -94,7 +94,6 @@ func New(cfg Config) (*Server, error) {
 		return nil, err
 	}
 	x := engine.New(st, nil)
-	x.Halt() // trading has stopped for good: no seeding, every live market closed
 	s := &Server{cfg: cfg, x: x, clients: map[*client]bool{}, buckets: map[int64]*bucket{},
 		stop: make(chan struct{}), done: make(chan struct{}), build: buildID(cfg.Public)}
 	if s.push, err = newPusher(cfg.DataDir); err != nil {
@@ -626,15 +625,6 @@ func (s *Server) cmd(w http.ResponseWriter, r *http.Request) {
 	adminOnly := strings.HasPrefix(c.Op, "series.") || strings.HasPrefix(c.Op, "market.") || strings.HasPrefix(c.Op, "admin.")
 	if adminOnly && !u.Admin {
 		reply(w, nil, errors.New("Admins only."))
-		return
-	}
-	switch c.Op {
-	case "order", "quote", "replace", "propose", "proposeWord", "rfq", "rfq.quote", "rfq.trade":
-		reply(w, nil, errors.New("Trading has stopped."))
-		return
-	}
-	if (c.Op == "market.action" || c.Op == "series.action") && (c.Action == "open" || c.Action == "auction" || c.Action == "approve") {
-		reply(w, nil, errors.New("Trading has stopped."))
 		return
 	}
 	var data any

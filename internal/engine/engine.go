@@ -117,6 +117,10 @@ type Market struct {
 	Of   int64  `json:"of,omitempty"`
 	Over int64  `json:"over,omitempty"`
 	Word string `json:"word,omitempty"` // a "will the lecturer say it" strike (BINARY)
+	// Legs make this a spread: it pays the first market's result minus the
+	// second's, so it can go negative. Shown with each leg's fair; it still
+	// settles on its own. No UI to set them (edit state.json).
+	Legs []Leg `json:"legs,omitempty"`
 	// Live tally anyone can bump during the lecture (count markets only).
 	Count       int64         `json:"count,omitempty"`
 	CountLog    []*CountHit   `json:"countLog,omitempty"` // newest last, the last MaxCountLog kept
@@ -128,6 +132,12 @@ type Market struct {
 	Resolutions []*Resolution `json:"resolutions,omitempty"` // proposed results, oldest first
 	Bids        []*Order      `json:"bids"`                  // best first, then oldest first
 	Asks        []*Order      `json:"asks"`
+}
+
+// Leg is one side of a spread market.
+type Leg struct {
+	MarketID int64  `json:"marketId"`
+	Name     string `json:"name"`
 }
 
 // CountHit is one bump of a live counter.

@@ -517,3 +517,25 @@ func TestSettleAlone(t *testing.T) {
 		t.Fatal("re-settling is for the admin")
 	}
 }
+
+// A spread market trades and settles below zero, and its legs reach the views.
+func TestSpreadNegative(t *testing.T) {
+	x, _, _, _, a, b := setup(t)
+	m, err := x.Propose(a, MarketSpec{Question: "Owen minus Pat", Kind: Numeric, Tick: 100})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.Legs = []Leg{{1, "Owen"}, {2, "Pat"}}
+	if _, err := x.PlaceOrder(a, OrderReq{MarketID: m.ID, Side: Buy, Price: -5_00, Qty: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if r, err := x.PlaceOrder(b, OrderReq{MarketID: m.ID, Side: Sell, Price: -5_00, Qty: 1}); err != nil || r.Filled != 1 {
+		t.Fatal(r, err)
+	}
+	if err := x.Action(m.ID, "settle", -12_00, nil); err != nil {
+		t.Fatal(err)
+	}
+	if s := x.Summary(m); *s.Settle != -12_00 || len(s.Legs) != 2 {
+		t.Fatal(s)
+	}
+}

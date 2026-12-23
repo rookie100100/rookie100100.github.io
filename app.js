@@ -597,7 +597,7 @@ function quotePrices(m) {
   const T = S.ticket, theo = parsePrice(m, T.theo), sp = parsePrice(m, T.spread);
   if (theo == null || sp == null || sp <= 0) return null;
   let bid = Math.floor((2 * theo - sp) / (2 * m.tick)) * m.tick, ask = Math.ceil((2 * theo + sp) / (2 * m.tick)) * m.tick;
-  if (m.kind === 'BINARY') { bid = Math.max(bid, 0); ask = Math.min(ask, 100); }
+  if (m.max > m.min) { bid = Math.max(bid, m.min); ask = Math.min(ask, m.max); } // Yes/No and bounded number markets
   return bid < ask ? { bid, ask } : null;
 }
 function expiryDate() {
@@ -1335,7 +1335,7 @@ document.addEventListener('click', async e => {
     let p = parsePrice(m, S.ticket.price);
     if (p == null) p = headline(m) ?? (m.kind === 'BINARY' ? 50 : 0);
     else p += +ds.step * m.tick;
-    if (m.kind === 'BINARY') p = Math.min(100, Math.max(0, p));
+    if (m.max > m.min) p = Math.min(m.max, Math.max(m.min, p));
     S.ticket.price = m.kind === 'BINARY' ? String(p) : num(p / 100);
     $('#t-price').value = S.ticket.price;
     return updateTicket(m);

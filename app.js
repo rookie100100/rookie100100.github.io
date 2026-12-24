@@ -59,6 +59,7 @@ function headline(m) {
 }
 // A spread pays its first leg's result minus its second's. Each leg's fair is
 // its settlement, mid or last, whichever it shows.
+const impliedNote = (m, r) => r.implied ? ` · ${r.implied} implied: see your ${m.legs.map(l => l.name).join(' and ')} positions` : '';
 const spreadName = m => m.legs.map(l => esc(l.name)).join(' − ');
 const legFair = (m, l) => { const u = S.byId[l.marketId], h = u ? headline(u) : null; return h == null ? null : h / per(u) * per(m); }; // in m's price units
 function spreadFair(m) { const [a, b] = m.legs.map(l => legFair(m, l)); return a == null || b == null ? null : a - b; }
@@ -538,15 +539,22 @@ function mergeFills(ts) {
   return out;
 }
 const who = n => n === S.me?.name ? '<b>You</b>' : esc(n);
+// A side of the book with a spread's implied levels merged in (after real
+// orders at the same price), best first, at most n rows.
+function bookSide(d, side, n) {
+  const real = d[side] || [], imp = (side === 'bids' ? d.impliedBids : d.impliedAsks) || [], sgn = side === 'bids' ? -1 : 1;
+  return [...real, ...imp.map(l => ({ ...l, imp: true }))].sort((a, b) => sgn * (a.price - b.price) || (a.imp ? 1 : 0) - (b.imp ? 1 : 0)).slice(0, n);
+}
+const impTag = '<span class="imp-tag" title="Implied by orders in the two markets behind this spread">implied</span>';
 function book(m, d) {
-  if (!d.bids.length && !d.asks.length) return `<div class="book-empty">${m.status === 'OPEN' || m.status === 'AUCTION' ? 'No orders yet — be the first.' : 'Book is empty.'}</div>`;
-  const asks = d.asks.slice(0, 8), bids = d.bids.slice(0, 8);
+  const asks = bookSide(d, 'asks', 8), bids = bookSide(d, 'bids', 8);
+  if (!bids.length && !asks.length) return `<div class="book-empty">${m.status === 'OPEN' || m.status === 'AUCTION' ? 'No orders yet — be the first.' : 'Book is empty.'}</div>`;
   const maxQ = Math.max(1, ...asks.map(l => l.qty), ...bids.map(l => l.qty));
   const mine = (side, price) => S.me ? S.me.orders.filter(o => o.marketId === m.id && o.side === side && o.price === price).reduce((a, o) => a + o.remaining, 0) : 0;
-  const row = (l, cls, side) => { const q = mine(cls === 'bid' ? 'BUY' : 'SELL', l.price);
-    return `<tr class="${cls}${q ? ' my' : ''}" data-price="${l.price}" data-side="${side}"><td class="p">${fp(m, l.price)}</td><td class="r">${l.qty}<span class="bar" style="width:${l.qty / maxQ * 100}%"></span></td>
+  const row = (l, cls, side) => { const q = l.imp ? 0 : mine(cls === 'bid' ? 'BUY' : 'SELL', l.price);
+    return `<tr class="${cls}${q ? ' my' : ''}${l.imp ? ' imp' : ''}" data-price="${l.price}" data-side="${side}"><td class="p">${fp(m, l.price)}${l.imp ? impTag : ''}</td><td class="r">${l.qty}<span class="bar" style="width:${l.qty / maxQ * 100}%"></span></td>
       <td class="r you">${q ? `${q} <button class="x-btn" title="Cancel your orders at ${fp(m, l.price)}" data-cxside="${cls === 'bid' ? 'BUY' : 'SELL'}" data-cxprice="${l.price}">✕</button>` : ''}</td></tr>`; };
-  const spread = m.status !== 'AUCTION' && d.bids.length && d.asks.length ? `Spread ${fp(m, d.asks[0].price - d.bids[0].price)}` : m.status === 'AUCTION' ? 'Bids ▼ · Asks ▲ (may cross until the open)' : '';
+  const spread = m.status !== 'AUCTION' && bids.length && asks.length ? `Spread ${fp(m, asks[0].price - bids[0].price)}` : m.status === 'AUCTION' ? 'Bids ▼ · Asks ▲ (may cross until the open)' : '';
   return `<table class="book"><tr><th>Price</th><th class="r">Qty</th><th class="r">You</th></tr>
     ${asks.slice().reverse().map(l => row(l, 'ask', 'BUY')).join('')}
     <tr class="mid"><td colspan="3">${spread || '&nbsp;'}</td></tr>
@@ -654,7 +662,7 @@ async function submitTicket() {
   if (!qty) return toast('Enter a quantity.', true);
   if (T.exp === 'custom' && !expiryDate()) return toast('Pick an expiry time.', true);
   const r = await act('order', { marketId: m.id, side: T.side, price, qty, auctionOnly: m.status === 'AUCTION' && T.ao, expires: expiryDate() });
-  if (r) toast(r.filled ? `Filled ${r.filled}${r.remaining ? `, ${r.remaining} resting` : ''}` : `Order placed: ${r.remaining} resting`);
+  if (r) toast(r.filled ? `Filled ${r.filled}${r.remaining ? `, ${r.remaining} resting` : ''}${impliedNote(m, r)}` : `Order placed: ${r.remaining} resting`);
 }
 // Phone only (hidden by CSS on wider screens): a bar pinned to the bottom with
 // your position and one-tap 1-lot buy/sell, plus a jump to the full ticket.
@@ -757,7 +765,8 @@ function renderLegs(m) {
   el.hidden = !m.legs;
   setHTML(el, !m.legs ? '' : `<h3>Fair value</h3>${m.legs.map(l => { const u = S.byId[l.marketId]; return `<a class="sib" href="#/m/${l.marketId}"><span><b>${esc(l.name)}</b>${u ? ' · ' + esc(u.question) : ''}</span><b>${fp(m, legFair(m, l))}</b></a>`; }).join('')}
     <div class="sib"><span><b>${spreadName(m)}</b></span><b>${fp(m, spreadFair(m))}</b></div>
-    <div class="muted res-note">Fairs are the mid of each market, or its last trade if one side is empty.</div>`);
+    <div class="muted res-note">Fairs are the mid of each market, or its last trade if one side is empty.</div>
+    <div class="muted res-note">Implied orders in the book come from those two markets. Trade one and you get a position in each of them, not here: buying the spread buys ${esc(m.legs[0].name)} and sells ${esc(m.legs[1].name)}.</div>`);
 }
 function renderSiblings(m) {
   const el = $('#mk-sib'), sib = S.markets.filter(x => x.seriesId === m.seriesId && x.id !== m.id && x.status !== 'REJECTED' && x.status !== 'PROPOSED');
@@ -1175,12 +1184,12 @@ function tapeStats() {
 // Desk: every live order book of one category side by side, each with a small
 // ticket (click a level to copy its price) and 1-lot hit/lift buttons.
 function deskBook(m, d) {
-  const asks = (d.asks || []).slice(0, 6), bids = (d.bids || []).slice(0, 6);
+  const asks = bookSide(d, 'asks', 6), bids = bookSide(d, 'bids', 6);
   if (!asks.length && !bids.length) return `<div class="book-empty">No orders yet.</div>`;
   const maxQ = Math.max(1, ...asks.map(l => l.qty), ...bids.map(l => l.qty));
   const mine = (side, price) => S.me ? S.me.orders.filter(o => o.marketId === m.id && o.side === side && o.price === price).reduce((a, o) => a + o.remaining, 0) : 0;
-  const row = (l, cls) => { const side = cls === 'bid' ? 'BUY' : 'SELL', q = mine(side, l.price);
-    return `<tr class="${cls}${q ? ' my' : ''}" data-dprice="${l.price}" data-mid="${m.id}"><td class="p">${fp(m, l.price)}</td><td class="r">${l.qty}<span class="bar" style="width:${l.qty / maxQ * 100}%"></span></td>
+  const row = (l, cls) => { const side = cls === 'bid' ? 'BUY' : 'SELL', q = l.imp ? 0 : mine(side, l.price);
+    return `<tr class="${cls}${q ? ' my' : ''}${l.imp ? ' imp' : ''}" data-dprice="${l.price}" data-mid="${m.id}"><td class="p">${fp(m, l.price)}${l.imp ? impTag : ''}</td><td class="r">${l.qty}<span class="bar" style="width:${l.qty / maxQ * 100}%"></span></td>
       <td class="r you">${q ? `${q} <button class="x-btn" title="Cancel yours at ${fp(m, l.price)}" data-dcx="${l.price}" data-dcxside="${side}" data-mid="${m.id}">✕</button>` : ''}</td></tr>`; };
   const spread = bids.length && asks.length ? `Spread ${fp(m, asks[0].price - bids[0].price)}` : '&nbsp;';
   return `<table class="book"><tr><th>Price</th><th class="r">Qty</th><th class="r">You</th></tr>${asks.slice().reverse().map(l => row(l, 'ask')).join('')}
@@ -1251,6 +1260,7 @@ function renderBots() {
       <p>Stream (Server-Sent Events): <code>GET ${base}/api/stream?bot=1&amp;t=TOKEN</code>. You get a <code>snapshot</code>, then <code>book</code>, <code>trades</code>, <code>fills</code> (yours), <code>me</code> (your orders and positions) and <code>markets</code>.</p>
       <p>Missed fills after a reconnect: <code>GET /api/fills?since=SEQ</code>, where SEQ is the last <code>seq</code> you saw.</p></div>
     <div class="panel bots"><h3>Commands</h3><p><code>POST /api/cmd</code> with JSON. Prices are integers: cents for Yes/No, value × 100 otherwise (value × 100 × <code>mult</code> on markets that have a <code>mult</code>: with 100, 4.92 is 49200).</p>
+    <p>Spread markets (those with <code>legs</code>) also have <code>impliedBids</code> and <code>impliedAsks</code> in their book. An order that trades on one fills in the two leg markets, not in the spread: you get one fill per leg, with your order's id.</p>
       <pre>{"op":"order","marketId":1,"side":"BUY","price":42,"qty":1,
  "clientId":"a1","tif":"IOC","postOnly":false}
 {"op":"replace","orderId":9,"price":43,"qty":1}
@@ -1421,7 +1431,7 @@ document.addEventListener('click', async e => {
     const m = S.byId[S.ticket.mid], price = ds.quick === 'BUY' ? m.ask : m.bid;
     if (price == null) return;
     const r = await act('order', { marketId: m.id, side: ds.quick, price, qty: 1 });
-    if (r) toast(r.filled ? `${ds.quick === 'BUY' ? 'Bought' : 'Sold'} 1 @ ${fp(m, price)}` : `Price moved: order resting @ ${fp(m, price)}`);
+    if (r) toast(r.filled ? `${ds.quick === 'BUY' ? 'Bought' : 'Sold'} 1 @ ${fp(m, price)}${impliedNote(m, r)}` : `Price moved: order resting @ ${fp(m, price)}`);
     return;
   }
   if (ds.tside) { S.ticket.side = ds.tside; return updateTicket(S.byId[S.ticket.mid]); }

@@ -314,3 +314,9 @@ main:has(.desk) { max-width: none; }
 /* Trading is back on: full colour, even for tabs still holding the old greyscale page. */
 html, dialog { filter: none !important; }
 .halted { display: none !important; }
+
+/* Implied levels of a spread: lighter, italic, with a hatched bar. */
+.book tr.imp .p { font-style: italic; font-weight: 500; opacity: .75; }
+.book tr.imp .r { color: var(--muted); font-style: italic; }
+.book tr.imp .bar { background: repeating-linear-gradient(135deg, currentColor 0 3px, transparent 3px 6px); }
+.imp-tag { margin-left: 6px; padding: 1px 5px; border: 1px dashed currentColor; border-radius: 6px; font-size: 10px; font-style: normal; font-weight: 500; }

@@ -605,6 +605,10 @@ func (x *Exchange) touchMarket(m *Market) {
 	x.recordQuote(m)
 	x.dirty.List = true
 	x.dirty.Markets[m.ID] = true
+	for _, s := range x.spreadsOf(m) { // its implied prices may have moved
+		x.dirty.Markets[s.ID] = true
+		x.recordQuote(s)
+	}
 	x.dirty.Save = true
 }
 
@@ -613,12 +617,7 @@ func (x *Exchange) touchMarket(m *Market) {
 func (x *Exchange) recordQuote(m *Market) {
 	q := Quote{T: x.Now().UnixMilli()}
 	if m.Status == Open {
-		if len(m.Bids) > 0 {
-			q.Bid = ptr(m.Bids[0].Price)
-		}
-		if len(m.Asks) > 0 {
-			q.Ask = ptr(m.Asks[0].Price)
-		}
+		q.Bid, q.Ask = x.top(m)
 	}
 	qs := x.st.Quotes[m.ID]
 	if n := len(qs); n > 0 && eqp(qs[n-1].Bid, q.Bid) && eqp(qs[n-1].Ask, q.Ask) {
@@ -1525,6 +1524,8 @@ type OrderResult struct {
 	OrderID   int64 `json:"orderId"`
 	Filled    int64 `json:"filled"`
 	Remaining int64 `json:"remaining"` // resting on the book (0 for IOC)
+	// Implied is how much of Filled traded in a spread's two legs on arrival.
+	Implied int64 `json:"implied,omitempty"`
 }
 
 func (x *Exchange) PlaceOrder(uid int64, r OrderReq) (*OrderResult, error) {
@@ -1564,6 +1565,11 @@ func (x *Exchange) PlaceOrder(uid int64, r OrderReq) (*OrderResult, error) {
 		if book := opposite(m, r.Side); len(book) > 0 && m.Status == Open && crosses(&Order{Side: r.Side, Price: r.Price}, book[0].Price) {
 			return nil, errors.New("Post-only order would trade.")
 		}
+		at := &Order{Side: r.Side, Price: r.Price}
+		_, _, in, ok := x.implied(m, r.Side)
+		if out, ok2 := x.impliedOut(m, r.Side); ok && crosses(at, in) || ok2 && m.Status == Open && crosses(at, out) {
+			return nil, errors.New("Post-only order would trade with an implied price.")
+		}
 	}
 	if x.restingCount(uid) >= MaxRestingOrders {
 		return nil, fmt.Errorf("You already have %d open orders.", MaxRestingOrders)
@@ -1598,9 +1604,18 @@ func (x *Exchange) PlaceOrder(uid int64, r OrderReq) (*OrderResult, error) {
 		x.touchUser(uid)
 		return &OrderResult{OrderID: o.ID, Remaining: o.Remaining}, nil
 	}
+	var implied int64
 	for o.Remaining > 0 {
 		book := opposite(m, o.Side)
-		if len(book) == 0 || !crosses(o, book[0].Price) {
+		direct := len(book) > 0 && crosses(o, book[0].Price)
+		// Best price first; at the same price, real orders before implied ones.
+		if _, _, p, ok := x.implied(m, o.Side); ok && (!direct || better(o.Side, p, book[0].Price)) {
+			if q := x.fillImplied(m, o, nil); q > 0 {
+				implied += q
+				continue
+			}
+		}
+		if !direct {
 			break
 		}
 		rest := book[0]
@@ -1609,15 +1624,23 @@ func (x *Exchange) PlaceOrder(uid int64, r OrderReq) (*OrderResult, error) {
 	}
 	x.logOrder("place", o)
 	x.placed[uid] = append(x.placed[uid], o.Created)
+	if o.Remaining > 0 {
+		x.addOrder(m, o)
+		x.crossImplied(m, o)
+	}
 	filled := o.Qty - o.Remaining
 	if o.Remaining > 0 && r.TIF == "IOC" {
+		book := &m.Bids
+		if o.Side == Sell {
+			book = &m.Asks
+		}
+		*book = slices.DeleteFunc(*book, func(b *Order) bool { return b == o })
+		delete(x.orders, o.ID)
 		o.Remaining = 0
-	} else if o.Remaining > 0 {
-		x.addOrder(m, o)
 	}
 	x.touchMarket(m)
 	x.touchUser(uid)
-	return &OrderResult{OrderID: o.ID, Filled: filled, Remaining: o.Remaining}, nil
+	return &OrderResult{OrderID: o.ID, Filled: filled, Remaining: o.Remaining, Implied: implied}, nil
 }
 
 // Replace swaps one of uid's resting orders for a new price and size in one
@@ -1850,7 +1873,7 @@ func (x *Exchange) fill(m *Market, a, b *Order, price, qty int64, aggressor Side
 	}
 	for _, o := range []*Order{a, b} {
 		if o.Remaining == 0 {
-			if _, resting := x.orders[o.ID]; resting {
+			if x.orders[o.ID] == o { // resting (an implied fill's half order isn't)
 				x.removeOrder(o)
 			}
 		}

@@ -79,13 +79,16 @@ type TradeView struct {
 }
 
 type MarketDetail struct {
-	ID      int64       `json:"id"`
-	Bids    []Level     `json:"bids"`
-	Asks    []Level     `json:"asks"`
-	Trades  []TradeView `json:"trades"`  // newest first
-	Chart   [][3]int64  `json:"chart"`   // trades: [unix ms, price, qty], oldest first
-	Quotes  []Quote     `json:"quotes"`  // best bid/ask history, oldest first
-	Holders []Holder    `json:"holders"` // everyone who has traded it, biggest net position first
+	ID   int64   `json:"id"`
+	Bids []Level `json:"bids"`
+	Asks []Level `json:"asks"`
+	// A spread's implied book, from its legs' orders.
+	ImpliedBids []Level     `json:"impliedBids,omitempty"`
+	ImpliedAsks []Level     `json:"impliedAsks,omitempty"`
+	Trades      []TradeView `json:"trades"`  // newest first
+	Chart       [][3]int64  `json:"chart"`   // trades: [unix ms, price, qty], oldest first
+	Quotes      []Quote     `json:"quotes"`  // best bid/ask history, oldest first
+	Holders     []Holder    `json:"holders"` // everyone who has traded it, biggest net position first
 }
 
 type ChatView struct {
@@ -189,12 +192,7 @@ func (x *Exchange) Summary(m *Market) MarketSummary {
 			x.names(r.Affirm), x.names(r.Dispute), r.Created})
 	}
 	if m.Status != Auction {
-		if len(m.Bids) > 0 {
-			s.Bid = ptr(m.Bids[0].Price)
-		}
-		if len(m.Asks) > 0 {
-			s.Ask = ptr(m.Asks[0].Price)
-		}
+		s.Bid, s.Ask = x.top(m)
 	} else if p, v, ok := Clearing(m); ok {
 		s.IndPrice, s.IndVol = ptr(p), v
 	}
@@ -248,6 +246,7 @@ func (x *Exchange) ChatFeed() []ChatView {
 
 func (x *Exchange) Detail(m *Market) MarketDetail {
 	d := MarketDetail{ID: m.ID, Bids: levels(m.Bids), Asks: levels(m.Asks), Trades: []TradeView{}, Chart: [][3]int64{}, Quotes: []Quote{}}
+	d.ImpliedBids, d.ImpliedAsks = x.impliedLevels(m)
 	ts := x.mtrades[m.ID]
 	for i := len(ts) - 1; i >= 0 && len(d.Trades) < 50; i-- {
 		t := ts[i]
@@ -281,8 +280,8 @@ func (x *Exchange) Mark(m *Market) float64 {
 	if m.Settle != nil {
 		return float64(*m.Settle)
 	}
-	if m.Status != Auction && len(m.Bids) > 0 && len(m.Asks) > 0 {
-		return float64(m.Bids[0].Price+m.Asks[0].Price) / 2
+	if bid, ask := x.top(m); m.Status != Auction && bid != nil && ask != nil {
+		return float64(*bid+*ask) / 2
 	}
 	if p, ok := x.last[m.ID]; ok {
 		return float64(p)
@@ -489,11 +488,15 @@ type Book struct {
 	Status   Status  `json:"status"`
 	Bids     []Level `json:"bids"`
 	Asks     []Level `json:"asks"`
-	Last     *int64  `json:"last,omitempty"`
+	// A spread's implied book, from its legs' orders.
+	ImpliedBids []Level `json:"impliedBids,omitempty"`
+	ImpliedAsks []Level `json:"impliedAsks,omitempty"`
+	Last        *int64  `json:"last,omitempty"`
 }
 
 func (x *Exchange) Book(m *Market) Book {
 	b := Book{MarketID: m.ID, Seq: x.st.NextID, Status: m.Status, Bids: levels(m.Bids), Asks: levels(m.Asks)}
+	b.ImpliedBids, b.ImpliedAsks = x.impliedLevels(m)
 	if p, ok := x.last[m.ID]; ok {
 		b.Last = ptr(p)
 	}

@@ -3,6 +3,7 @@
 
 const S = {
   me: null, series: [], markets: [], byId: {}, details: {}, lb: [], tr: {}, offset: 0, adminLogin: false,
+  flips: [], flipForm: { call: 'HEADS', stake: '10' },
   cat: 'all', q: '', ticket: { mid: 0, side: 'BUY', price: '', theo: '', spread: '', qty: '1', exp: 'gto', custom: '', ao: false },
 };
 // API: '' when this server serves the page; the server's URL when the page is on GitHub Pages (config.js).
@@ -87,8 +88,8 @@ function bigValue(m) {
   return `${fp(m, h)}<small>${m.status === 'AUCTION' ? 'indicative' : m.bid != null && m.ask != null ? 'mid' : 'last'}</small>`;
 }
 function pnlOf(p) { const m = S.byId[p.marketId]; return m?.status === 'REJECTED' ? 0 : m ? m.masked ? NaN : p.cash + p.qty * mark(m) : p.pnl; }
-// Your P&L over every market; the server adds up the masked ones.
-const myTotal = () => S.me.positions.reduce((a, p) => a + (pnlOf(p) || 0), S.me.maskedPnl || 0);
+// Your P&L over every market and coin flip; the server adds up the masked ones.
+const myTotal = () => S.me.positions.reduce((a, p) => a + (pnlOf(p) || 0), (S.me.maskedPnl || 0) + flipPnl());
 
 // ---------------------------------------------------------------- network
 async function post(url, body) {
@@ -128,13 +129,14 @@ function connect() {
     S.me = d.me; S.series = d.series; S.lb = d.leaderboard; S.adminLogin = d.adminLogin;
     setMarkets(d.markets);
     S.details = {}; for (const x of d.details) S.details[x.id] = x;
-    S.chat = d.chat || []; S.news = d.news || [];
-    checkPings(); checkRFQs(); if (S.me && !S.pushOn) enablePush(false);
+    S.chat = d.chat || []; S.news = d.news || []; S.flips = d.flips || [];
+    checkPings(); checkRFQs(); checkFlips(); if (S.me && !S.pushOn) enablePush(false);
   });
   on('markets', d => { S.series = d.series; setMarkets(d.markets); });
   on('detail', d => { S.details[d.id] = d; });
   on('chat', d => { S.chat = d; checkPings(); });
   on('news', d => { S.news = d; });
+  on('flips', d => { S.flips = d; checkFlips(); });
   on('me', d => { S.me = d; checkRFQs(); });
   on('leaderboard', d => {
     // Someone went anonymous (or back): cached trader pages may show old names.
@@ -269,6 +271,7 @@ function render() {
   $('#nav-admin').hidden = !S.me?.admin;
   $('#btn-propose').textContent = S.me?.admin ? 'New market' : 'Propose market';
   renderUser();
+  renderFlipPop();
   renderRFQPop();
   const acked = S.acked || (S.acked = {}), nt = S.me?.notices?.find(n => !acked[n.id]), dn = $('#dlg-notice');
   if (nt && !document.querySelector('dialog[open]')) {
@@ -359,22 +362,146 @@ function syncNewsForm() {
 }
 function renderHome() {
   const v = $('#view');
-  if (v._h !== 'home') v.innerHTML = `<div class="mock-bar"><b>Mock money today</b> — all $ amounts are mock (tick $1, mock). Nothing is paid out.</div><div id="home-news"></div><div id="home-post"></div><div id="home-login"></div><div class="tabs" id="tabs"></div><div id="groups"></div>`, v._h = 'home';
+  if (v._h !== 'home') v.innerHTML = `<div class="mock-bar"><b>Mock money today</b> — all $ amounts are mock (tick $1, mock). Nothing is paid out.</div><div id="home-news"></div><div id="home-post"></div><div id="home-login"></div><div class="tabs" id="tabs"></div><div id="flips"></div><div id="groups"></div>`, v._h = 'home';
   setHTML($('#home-news'), S.news?.length ? `<div class="news"><h3>📰 News</h3>${S.news.slice(0, 3).map(newsRow).join('')}${S.news.length > 3 ? `<details><summary class="muted">Older</summary>${S.news.slice(3).map(newsRow).join('')}</details>` : ''}</div>` : '');
   setHTML($('#home-post'), S.me?.reporter ? NEWS_FORM : ''); syncNewsForm();
   setHTML($('#home-login'), S.me ? '' : `<div class="login-bar">Log in with your name to trade and propose markets.<button class="btn btn-dark btn-sm" data-login>Log in</button></div>`);
   const count = f => S.markets.filter(m => m.status !== 'REJECTED' && !settledExotic(m) && f(m)).length;
   const tabs = [['all', 'All', count(m => m.status !== 'PROPOSED')],
+    ['flips', 'Coin flips', S.flips.filter(f => f.status !== 'DONE').length],
     ...S.series.map(s => [String(s.id), s.name, count(m => m.seriesId === s.id && m.status !== 'PROPOSED')]),
     ['other', 'Other', count(m => m.seriesId === 0 && m.status !== 'PROPOSED')],
     ['proposed', 'Proposed', count(m => m.status === 'PROPOSED')]];
   setHTML($('#tabs'), tabs.filter(([k, , c]) => k !== 'other' || c).map(([k, n, c]) => `<button class="tab ${S.cat === k ? 'on' : ''}" data-cat="${k}">${esc(n)}<span class="c">${c}</span></button>`).join(''));
+  renderFlips();
+  if (S.cat === 'flips' && !S.q.trim()) return setHTML($('#groups'), '');
   const list = visible();
   const groups = [...S.series, { id: 0, name: 'Other' }].map(s => ({ s, ms: list.filter(m => m.seriesId === s.id) })).filter(g => g.ms.length);
   const rank = g => Math.min(...g.ms.map(m => ORDER[m.status]));
   groups.sort((a, b) => rank(a) - rank(b)); // settled last, otherwise the admin's category order (stable sort)
   setHTML($('#groups'), groups.length ? groups.map(g => seriesBlock(g.s, g.ms)).join('')
     : `<div class="empty">${S.cat === 'proposed' ? 'No proposals waiting.' : 'No markets here yet.'} <br><br><button class="btn" data-propose>Propose one</button></div>`);
+}
+
+// ---------------------------------------------------------------- coin flips
+// Open requests are cards on the home page; anyone can take the other side. The
+// server draws the result when the coin lands, so nothing here knows it early.
+// Cards are kept and updated in place: rebuilding one would restart its animation.
+const LAND_MS = 1200; // matches the landing animation in style.css
+const COIN = `<div class="coin-toss"><div class="coin"><i class="cf ch">H</i><i class="cf ct">T</i></div></div><div class="coin-sh"></div>`;
+const side = s => s === 'HEADS' ? 'heads' : 'tails', otherSide = s => s === 'HEADS' ? 'tails' : 'heads';
+const inFlip = f => !!S.me && (f.from === S.me.name || f.to === S.me.name);
+const landed = f => f.status === 'DONE' && !((S.landing || {})[f.id] > Date.now()); // result can be shown
+const flipWinner = f => f.result === f.call ? f.from : f.to;
+const bucks = f => '$' + f.stake / 100;
+const flipMsg = f => flipWinner(f) === S.me.name ? `You won ${bucks(f)}!` : `You lost ${bucks(f)}`;
+// While your coin lands, your P&L stays as it was, so it doesn't give the result away.
+const flipPnl = () => S.flipHold ?? S.me.flipPnl ?? 0;
+function checkFlips() {
+  const was = S.flipSt, st = S.flipSt = {};
+  for (const f of S.flips) {
+    st[f.id] = f.status;
+    if (!was) continue;
+    if (f.status === 'DONE' && was[f.id] && was[f.id] !== 'DONE') {
+      (S.landing || (S.landing = {}))[f.id] = Date.now() + LAND_MS;
+      const mine = inFlip(f);
+      if (mine) S.flipHold ??= S.me.flipPnl || 0;
+      setTimeout(() => {
+        delete S.landing[f.id];
+        if (mine) S.flipHold = null;
+        const d = $('#dlg-flip');
+        if (mine && S.me && !(d.open && +d.dataset.id === f.id)) toast(`🪙 ${flipMsg(f)} (coin flip, ${side(f.result)})`);
+        render();
+      }, LAND_MS);
+    } else if (f.status === 'OPEN' && !was[f.id] && S.me && !inFlip(f) && route().page !== 'home') toast(`🪙 ${f.from} wants to flip a coin for ${bucks(f)}`);
+  }
+}
+// The coin wobbles on the caller's side while waiting, spins in the air, then lands on the result.
+function setCoin(el, f) {
+  const st = f.status === 'OPEN' ? 'idle' : f.status === 'FLIPPING' ? 'spin' : ['spin', 'land'].includes(el.dataset.st) ? 'land' : 'still';
+  const cls = `coin-stage ${st}${(f.result || f.call) === 'TAILS' ? ' tails' : ''}`;
+  el.dataset.st = st;
+  if (el.className !== cls) el.className = cls;
+}
+function flipCard(el, f) {
+  const nm = n => n === S.me?.name ? 'You' : esc(n), mine = f.from === S.me?.name;
+  let q, sub, btn;
+  if (f.status === 'OPEN') {
+    q = mine ? `Your flip for ${bucks(f)}` : `${esc(f.from)} wants to flip for ${bucks(f)}`;
+    sub = mine ? `You have ${side(f.call)} · waiting for someone` : `They have ${side(f.call)} · you'd get ${otherSide(f.call)}`;
+    btn = mine ? `<button class="tbtn flip-btn ghost" data-flipcancel="${f.id}">Cancel request</button>` : `<button class="tbtn flip-btn" data-fliptake="${f.id}">Take ${otherSide(f.call)} for ${bucks(f)}</button>`;
+  } else if (landed(f)) {
+    const w = flipWinner(f);
+    q = `${nm(w)} won ${bucks(f)} off ${w === f.from ? nm(f.to).replace('You', 'you') : nm(f.from).replace('You', 'you')}`;
+    sub = `Landed ${side(f.result)} · ${clock(f.lands)}`;
+    btn = `<span class="pill SETTLED">Settled</span>`;
+  } else {
+    q = `${nm(f.from)} vs ${nm(f.to).replace('You', 'you')}`;
+    sub = `${nm(f.from)}: ${side(f.call)} · ${nm(f.to)}: ${otherSide(f.call)}`;
+    btn = `<span class="pill">In the air…</span>`;
+  }
+  setHTML($('.q', el), q); setHTML($('.sub', el), sub); setHTML($('.val', el), bucks(f)); setHTML($('.srow-btns', el), btn);
+  setCoin($('.coin-stage', el), f);
+  el.classList.toggle('won', landed(f) && inFlip(f) && flipWinner(f) === S.me.name);
+}
+function renderFlips() {
+  const box = $('#flips'), F = S.flipForm;
+  if (pressing) { held = true; return; }
+  box.hidden = !!S.q.trim() || !['all', 'flips'].includes(S.cat);
+  if (box.hidden) return;
+  if (!box.firstElementChild) box.innerHTML = `<section class="series flips"><div class="series-h"><div><h2>Coin flips</h2><div class="when">Up to $50 a side · counts in P&amp;L, not equal-weighted</div></div></div>
+    <form class="srow flip-card" id="flip-form" autocomplete="off"><div><div class="q">Flip a coin</div><div class="sub">Winner takes the other's stake</div></div>
+      <div class="fc-mid"><div class="coin-stage still">${COIN}</div><div class="fc-ctl"><div class="fc-seg"><button type="button" data-fcall="HEADS">Heads</button><button type="button" data-fcall="TAILS">Tails</button></div>
+        <div class="fc-stake"><span>$</span><input id="fl-stake" type="number" inputmode="numeric" min="1" max="50" step="1" required aria-label="Stake in dollars">${[5, 20, 50].map(n => `<button type="button" data-fstake="${n}">${n}</button>`).join('')}</div></div></div>
+      <div class="srow-btns"><button class="tbtn flip-btn" id="fl-go"></button></div></form></section>`, $('#fl-stake').value = F.stake;
+  const out = S.me && S.flips.some(f => f.status === 'OPEN' && f.from === S.me.name), go = $('#fl-go');
+  $('#flip-form .coin-stage').classList.toggle('tails', F.call === 'TAILS');
+  document.querySelectorAll('[data-fcall]').forEach(b => b.classList.toggle('on', b.dataset.fcall === F.call));
+  go.disabled = !!out;
+  go.textContent = !S.me ? 'Log in to flip' : out ? 'Waiting for someone to take yours' : `Request ${side(F.call)}${+F.stake ? ` for $${+F.stake}` : ''}`;
+  // Everything live, plus the latest results (more of them in the Coin flips tab).
+  const done = S.flips.filter(f => f.status === 'DONE').sort((a, b) => new Date(b.lands) - new Date(a.lands)).slice(0, S.cat === 'flips' ? 20 : 3);
+  const fs = S.flips.filter(f => f.status !== 'DONE' || done.includes(f));
+  const grid = $('.flips', box), keep = new Set(fs.map(f => 'fl-' + f.id));
+  grid.querySelectorAll('[id^="fl-"].flip-card').forEach(el => { if (!keep.has(el.id)) el.remove(); });
+  let at = $('#flip-form').nextElementSibling;
+  for (const f of fs) {
+    let el = document.getElementById('fl-' + f.id);
+    if (!el) {
+      el = document.createElement('div'); el.id = 'fl-' + f.id; el.className = 'srow flip-card';
+      el.innerHTML = `<div><div class="q"></div><div class="sub"></div></div><div class="val"></div><div class="fc-mid"><div class="coin-stage">${COIN}</div></div><div class="srow-btns"></div>`;
+      grid.insertBefore(el, at); // the others stay put: moving one would restart its coin
+    } else at = el.nextElementSibling;
+    flipCard(el, f);
+  }
+}
+// Your own flip plays big in the middle of the screen, wherever you are on the site.
+document.body.insertAdjacentHTML('beforeend', `<dialog id="dlg-flip" class="dlg"><h2 id="flip-t"></h2><div class="muted" id="flip-s"></div><div class="coin-stage big" id="flip-coin">${COIN}</div><div id="flip-conf"></div>
+  <button type="button" class="btn btn-dark" data-close>Close</button></dialog>`);
+function renderFlipPop() {
+  const d = $('#dlg-flip');
+  let f = d.open && S.flips.find(x => x.id === +d.dataset.id);
+  if (d.open && (!f || !inFlip(f))) return d.close();
+  if (!f) {
+    f = S.flips.find(x => x.status === 'FLIPPING' && inFlip(x) && !S.flipHid?.[x.id]);
+    if (!f || pressing || document.querySelector('dialog[open]')) return;
+    (S.flipHid || (S.flipHid = {}))[f.id] = true; // pops up once: closing it early leaves a toast with the result
+    d.dataset.id = f.id; $('#flip-coin').dataset.st = ''; $('#flip-conf').innerHTML = '';
+    d.showModal();
+  }
+  const mine = f.from === S.me.name, show = landed(f), won = show && flipWinner(f) === S.me.name;
+  setHTML($('#flip-t'), show ? `<span class="${won ? 'pos' : 'neg'}">${flipMsg(f)}</span>` : `Flipping for ${bucks(f)}`);
+  setHTML($('#flip-s'), show ? `It landed ${side(f.result)}` : `You: <b>${mine ? side(f.call) : otherSide(f.call)}</b> · ${esc(mine ? f.to : f.from)}: <b>${mine ? otherSide(f.call) : side(f.call)}</b>`);
+  setCoin($('#flip-coin'), f); $('#flip-coin').classList.add('big');
+  if (won && !$('#flip-conf').firstChild) $('#flip-conf').innerHTML = Array.from({ length: 28 }, (_, i) => { const a = Math.random() * 2 * Math.PI, r = 70 + Math.random() * 110;
+    return `<i style="--x:${(Math.cos(a) * r).toFixed()}px;--y:${(Math.sin(a) * r).toFixed()}px;--t:${(Math.random() * 720 - 360).toFixed()}deg;background:${['#f5b301', '#04af52', '#2e5cff', '#df0c10'][i % 4]}"></i>`; }).join('');
+}
+// Portfolio: your finished flips.
+function flipPanel() {
+  const fs = S.me.flips || [];
+  if (!fs.length) return '';
+  return `<div class="panel"><h3>Coin flips <span class="muted" style="font-size:13px;font-weight:480">${signed(flipPnl())} · in P&amp;L, not equal-weighted</span></h3><table><tr><th>Time</th><th>Against</th><th>You had</th><th>Landed</th><th class="r">P&amp;L</th></tr>
+    ${fs.map(f => { const mine = f.from === S.me.name; return `<tr><td class="muted">${clock(f.lands)}</td><td>${esc(mine ? f.to : f.from)}</td><td>${mine ? side(f.call) : otherSide(f.call)}</td><td>${side(f.result)}</td><td class="r">${signed(flipWinner(f) === S.me.name ? f.stake : -f.stake)}</td></tr>`; }).join('')}</table></div>`;
 }
 
 // ---------------------------------------------------------------- market page
@@ -1073,6 +1200,7 @@ function renderPortfolio() {
         : `Hide your name everywhere (trades, holders, chat) behind a random alias. The leaderboard shows the alias too. You can switch back any time.`}</div></div>`}
     <div class="panel"><h3>Positions</h3>${ps.length ? positionsTable(ps) : `<div class="muted">No trades yet. <a class="qlink" href="#/">Find a market</a></div>`}</div>
     ${rfqPanel()}
+    ${flipPanel()}
     ${payoffs()}
     <div class="panel"><h3>Open orders ${S.me.orders.length ? `<button class="link-btn" data-cancelall="0">Cancel all</button>` : ''}</h3>${S.me.orders.length ? `<table><tr><th>Market</th><th>Side</th><th class="r">Price</th><th class="r">Left</th><th>Expires</th><th></th></tr>
       ${S.me.orders.map(o => { const m = S.byId[o.marketId]; if (!m) return ''; return `<tr><td><a class="qlink" href="#/m/${m.id}">${esc(m.question)}</a></td>
@@ -1266,7 +1394,7 @@ function renderTape() {
       : `<div class="muted">No trades yet.</div>`}</div>`);
 }
 function renderLeaderboard() {
-  setHTML($('#view'), `<div class="page-h"><h1>Leaderboard</h1><span class="muted">Ranked by equal-weighted P&amp;L: each settled market is scaled so its winners share $100, whatever its multiplier or volume. Open markets count once they settle</span></div>
+  setHTML($('#view'), `<div class="page-h"><h1>Leaderboard</h1><span class="muted">Ranked by equal-weighted P&amp;L: each settled market is scaled so its winners share $100, whatever its multiplier or volume. Open markets count once they settle. Coin flips count in P&amp;L only</span></div>
     ${S.me ? '' : `<div class="login-bar">Log in to trade and get on the board.<button class="btn btn-dark btn-sm" data-login>Log in</button></div>`}
     <div class="panel">${S.lb.length ? `<table class="lb"><tr><th>#</th><th>Name</th><th class="r">Trades</th><th class="r">Volume</th><th class="r">Realized</th><th class="r">Unrealized</th><th class="r">P&amp;L</th><th class="r">Equal-weighted</th></tr>
       ${S.lb.map(r => `<tr class="${r.name === S.me?.name ? 'me' : ''}"><td>${r.rank}</td><td>${r.anon ? `<span class="muted" title="Anonymous">${esc(r.name)}</span>` : `<a class="qlink" href="#/u/${r.id}">${esc(r.name)}</a>`}</td><td class="r">${r.trades}</td><td class="r">${r.volume || 0}</td><td class="r">${signed(r.realized || 0)}</td><td class="r">${signed(r.unrealized || 0)}</td><td class="r">${signed(r.pnl)}</td><td class="r"><b>${signed(r.equal || 0)}</b></td></tr>`).join('')}</table>`
@@ -1405,6 +1533,10 @@ document.addEventListener('click', async e => {
     renderChat();
     return act('react', { chatId: +ds.cid, emoji: ds.react });
   }
+  if (ds.fcall) { S.flipForm.call = ds.fcall; return renderFlips(); }
+  if (ds.fstake) { S.flipForm.stake = $('#fl-stake').value = ds.fstake; return renderFlips(); }
+  if (ds.fliptake) { t.disabled = true; await act('flip.take', { flipId: +ds.fliptake }); t.disabled = false; return; }
+  if (ds.flipcancel) return act('flip.cancel', { flipId: +ds.flipcancel }, 'Cancelled');
   if (ds.rfqmode) { S.rfqMode = ds.rfqmode; return render(); }
   if ('pushon' in ds) return enablePush(true);
   if (ds.rfqmk) { S.rfqMid = +ds.rfqmk; location.hash = '#/rfq'; return; }
@@ -1518,6 +1650,7 @@ document.addEventListener('input', e => {
   const T = S.ticket, id = e.target.id;
   if (id === 'search') { S.q = e.target.value; if (route().page !== 'home') location.hash = '#/'; return render(); }
   if (id === 'login-name') syncLogin();
+  if (id === 'fl-stake') { S.flipForm.stake = e.target.value; return renderFlips(); }
   if (id === 'p-kind' || id === 'p-mult' || id === 'p-tick') syncPropose();
   if (id === 'q-mk' || id === 'q-kind') syncRFQForm(id === 'q-mk');
   const map = { 't-theo': 'theo', 't-spread': 'spread', 't-price': 'price', 't-qty': 'qty', 't-exp': 'exp', 't-custom': 'custom' };
@@ -1527,6 +1660,7 @@ document.addEventListener('input', e => {
 document.addEventListener('change', e => { if (['t-exp', 't-ao', 'p-kind', 'q-mk', 'q-kind'].includes(e.target.id)) e.target.dispatchEvent(new Event('input', { bubbles: true })); });
 document.addEventListener('submit', async e => {
   const id = e.target.id;
+  if (id === 'flip-form') { e.preventDefault(); return act('flip', { value: +S.flipForm.stake, call: S.flipForm.call }, 'Flip requested'); }
   if (id === 'ticket-form') { e.preventDefault(); return submitTicket(); }
   if (e.target.dataset.dform) {
     e.preventDefault();

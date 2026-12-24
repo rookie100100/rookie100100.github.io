@@ -47,6 +47,7 @@ type MarketSummary struct {
 	// Indicative uncross during an auction.
 	IndPrice *int64 `json:"indPrice,omitempty"`
 	IndVol   int64  `json:"indVol,omitempty"`
+	Masked   bool   `json:"masked,omitempty"` // finished, and its values are sent as "***"
 }
 
 type CountHitView struct {
@@ -63,6 +64,7 @@ type ResolutionView struct {
 	Affirm   []string  `json:"affirm"`
 	Dispute  []string  `json:"dispute"`
 	Created  time.Time `json:"created"`
+	Masked   bool      `json:"masked,omitempty"`
 }
 
 type Level struct {
@@ -77,6 +79,7 @@ type TradeView struct {
 	Time      time.Time `json:"time"`
 	Buyer     string    `json:"buyer"`
 	Seller    string    `json:"seller"`
+	Masked    bool      `json:"masked,omitempty"`
 }
 
 type MarketDetail struct {
@@ -112,6 +115,8 @@ type Holder struct {
 	Qty   int64  `json:"qty"`
 	Cash  int64  `json:"cash"`
 	Limit int64  `json:"limit"`
+	// Masked: Cash is sent as "***".
+	Masked bool `json:"masked,omitempty"`
 }
 
 type PositionView struct {
@@ -120,6 +125,7 @@ type PositionView struct {
 	Avg      float64 `json:"avg"`
 	Cash     int64   `json:"cash"`
 	PnL      float64 `json:"pnl"` // cents
+	Masked   bool    `json:"masked,omitempty"`
 }
 
 type Me struct {
@@ -133,6 +139,7 @@ type Me struct {
 	Orders    []*Order       `json:"orders"`
 	Positions []PositionView `json:"positions"`
 	PnL       float64        `json:"pnl"`
+	MaskedPnL float64        `json:"maskedPnl,omitempty"` // the part of PnL from masked markets, all together
 	RFQs      []RFQView      `json:"rfqs"` // sent and received, newest first
 	// Private: your RFQ fills, so the UI can show P&L against each person.
 	RFQTrades []TraderTrade `json:"rfqTrades"`
@@ -178,7 +185,7 @@ func (x *Exchange) Summaries(admin bool) []MarketSummary {
 func (x *Exchange) Summary(m *Market) MarketSummary {
 	s := MarketSummary{ID: m.ID, SeriesID: m.SeriesID, Question: m.Question, Description: m.Description,
 		Kind: m.Kind, Min: m.Min, Max: m.Max, Tick: m.Tick, Strike: m.Strike, Mult: m.Mult, Of: m.Of, Over: m.Over, Word: m.Word, Legs: m.Legs, Status: m.Status, Created: m.Created,
-		AuctionEnds: m.AuctionEnds, Settle: m.Settle, Volume: x.volume[m.ID]}
+		AuctionEnds: m.AuctionEnds, Settle: m.Settle, Volume: x.volume[m.ID], Masked: m.Masked}
 	if u := x.users[m.ProposerID]; u != nil && !u.Admin {
 		s.Proposer = u.Public()
 	}
@@ -191,7 +198,7 @@ func (x *Exchange) Summary(m *Market) MarketSummary {
 	}
 	for _, r := range m.Resolutions {
 		s.Resolutions = append(s.Resolutions, ResolutionView{r.ID, x.nameOf(r.ProposerID), r.Value, r.Status,
-			x.names(r.Affirm), x.names(r.Dispute), r.Created})
+			x.names(r.Affirm), x.names(r.Dispute), r.Created, m.Masked})
 	}
 	if m.Status != Auction {
 		s.Bid, s.Ask = x.top(m)
@@ -252,18 +259,19 @@ func (x *Exchange) Detail(m *Market) MarketDetail {
 	ts := x.mtrades[m.ID]
 	for i := len(ts) - 1; i >= 0 && len(d.Trades) < 50; i-- {
 		t := ts[i]
-		d.Trades = append(d.Trades, TradeView{t.Price, t.Qty, t.Aggressor, t.Time, x.nameOf(t.BuyerID), x.nameOf(t.SellerID)})
+		d.Trades = append(d.Trades, TradeView{t.Price, t.Qty, t.Aggressor, t.Time, x.nameOf(t.BuyerID), x.nameOf(t.SellerID), m.Masked})
 	}
-	start := max(0, len(ts)-500)
-	for _, t := range ts[start:] {
-		d.Chart = append(d.Chart, [3]int64{t.Time.UnixMilli(), t.Price, t.Qty})
+	if !m.Masked { // a masked market has no chart
+		for _, t := range ts[max(0, len(ts)-500):] {
+			d.Chart = append(d.Chart, [3]int64{t.Time.UnixMilli(), t.Price, t.Qty})
+		}
+		qs := x.st.Quotes[m.ID]
+		d.Quotes = append(d.Quotes, qs[max(0, len(qs)-1000):]...)
 	}
-	qs := x.st.Quotes[m.ID]
-	d.Quotes = append(d.Quotes, qs[max(0, len(qs)-1000):]...)
 	d.Holders = []Holder{}
 	for k, p := range x.pos {
 		if k.mid == m.ID {
-			d.Holders = append(d.Holders, Holder{x.nameOf(k.uid), p.Qty, p.Cash, x.Limit(k.uid, k.mid)})
+			d.Holders = append(d.Holders, Holder{x.nameOf(k.uid), p.Qty, p.Cash, x.Limit(k.uid, k.mid), m.Masked})
 		}
 	}
 	abs := func(v int64) int64 { return max(v, -v) }
@@ -302,7 +310,7 @@ func (x *Exchange) MeView(uid int64) *Me {
 	me := &Me{ID: u.ID, Name: u.Public(), RealName: u.Name, Anon: u.Alias != "", Admin: u.Admin, Reporter: u.Reporter, Settler: u.Settler, Orders: []*Order{}, Positions: []PositionView{}, RFQs: x.RFQsFor(uid), RFQTrades: []TraderTrade{}, Notices: []*Notice{}}
 	for _, n := range u.Notices {
 		if !n.Seen {
-			me.Notices = append(me.Notices, n)
+			me.Notices = append(me.Notices, x.shownNotice(n))
 		}
 	}
 	for _, o := range x.sortedOrders() {
@@ -316,8 +324,11 @@ func (x *Exchange) MeView(uid int64) *Me {
 			continue
 		}
 		pnl := x.PnL(p, m)
-		me.Positions = append(me.Positions, PositionView{m.ID, p.Qty, p.Avg, p.Cash, pnl})
+		me.Positions = append(me.Positions, PositionView{m.ID, p.Qty, p.Avg, p.Cash, pnl, m.Masked})
 		me.PnL += pnl
+		if m.Masked {
+			me.MaskedPnL += pnl
+		}
 	}
 	for _, t := range x.st.Trades {
 		if t.RFQ && (t.BuyerID == uid || t.SellerID == uid) {
@@ -337,6 +348,7 @@ type TraderTrade struct {
 	Taker    bool      `json:"taker"` // this trader crossed the spread
 	RFQ      bool      `json:"rfq,omitempty"`
 	Time     time.Time `json:"time"`
+	Masked   bool      `json:"masked,omitempty"`
 }
 
 type TraderView struct {
@@ -357,7 +369,7 @@ func (x *Exchange) Trader(uid int64, admin, self bool) *TraderView {
 	v := &TraderView{ID: u.ID, Name: u.Public(), Positions: []PositionView{}, Trades: []TraderTrade{}}
 	for _, m := range x.st.Markets {
 		if p := x.pos[pkey{uid, m.ID}]; p != nil && (admin || m.Status != Rejected) {
-			v.Positions = append(v.Positions, PositionView{m.ID, p.Qty, p.Avg, p.Cash, x.PnL(p, m)})
+			v.Positions = append(v.Positions, PositionView{m.ID, p.Qty, p.Avg, p.Cash, x.PnL(p, m), m.Masked})
 		}
 	}
 	for i := len(x.st.Trades) - 1; i >= 0; i-- {
@@ -375,7 +387,7 @@ func (x *Exchange) Trader(uid int64, admin, self bool) *TraderView {
 
 // traderTrade is a fill seen from uid's side.
 func (x *Exchange) traderTrade(t *Trade, uid int64) TraderTrade {
-	tt := TraderTrade{MarketID: t.MarketID, Price: t.Price, Qty: t.Qty, Time: t.Time, Side: Buy, With: x.nameOf(t.SellerID), RFQ: t.RFQ}
+	tt := TraderTrade{MarketID: t.MarketID, Price: t.Price, Qty: t.Qty, Time: t.Time, Side: Buy, With: x.nameOf(t.SellerID), RFQ: t.RFQ, Masked: x.masked(t.MarketID)}
 	if t.BuyerID != uid {
 		tt.Side, tt.With = Sell, x.nameOf(t.BuyerID)
 	}
@@ -512,10 +524,11 @@ type Book struct {
 	ImpliedBids []Level `json:"impliedBids,omitempty"`
 	ImpliedAsks []Level `json:"impliedAsks,omitempty"`
 	Last        *int64  `json:"last,omitempty"`
+	Masked      bool    `json:"masked,omitempty"`
 }
 
 func (x *Exchange) Book(m *Market) Book {
-	b := Book{MarketID: m.ID, Seq: x.st.NextID, Status: m.Status, Bids: levels(m.Bids), Asks: levels(m.Asks)}
+	b := Book{MarketID: m.ID, Seq: x.st.NextID, Status: m.Status, Bids: levels(m.Bids), Asks: levels(m.Asks), Masked: m.Masked}
 	b.ImpliedBids, b.ImpliedAsks = x.impliedLevels(m)
 	if p, ok := x.last[m.ID]; ok {
 		b.Last = ptr(p)
@@ -556,7 +569,7 @@ func (x *Exchange) BotMe(uid int64) *BotMe {
 	}
 	for _, m := range x.st.Markets {
 		if p := x.pos[pkey{uid, m.ID}]; p != nil {
-			me.Positions = append(me.Positions, PositionView{m.ID, p.Qty, p.Avg, p.Cash, x.PnL(p, m)})
+			me.Positions = append(me.Positions, PositionView{m.ID, p.Qty, p.Avg, p.Cash, x.PnL(p, m), m.Masked})
 		}
 	}
 	return me
@@ -579,7 +592,7 @@ func (x *Exchange) FillsSince(uid, since int64) []Fill {
 		}{{t.BuyerID, t.BuyOrder, Buy}, {t.SellerID, t.SellOrder, Sell}} {
 			if s.uid == uid {
 				out = append(out, Fill{Seq: t.ID, OrderID: s.oid, MarketID: t.MarketID, Side: s.side, Price: t.Price, Qty: t.Qty,
-					Taker: t.Aggressor == s.side, Time: t.Time})
+					Taker: t.Aggressor == s.side, Time: t.Time, Masked: x.masked(t.MarketID)})
 			}
 		}
 	}

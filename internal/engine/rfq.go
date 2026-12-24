@@ -325,6 +325,11 @@ func (x *Exchange) RFQsFor(uid int64) []RFQView {
 	out := []RFQView{}
 	for i := len(x.st.RFQs) - 1; i >= 0 && len(out) < 30; i-- {
 		if r := x.st.RFQs[i]; r.From == uid || r.To == uid {
+			if x.masked(r.MarketID) || x.masked(r.TradeMarket) {
+				c := *r
+				c.Bid, c.Ask, c.Price = nil, nil, 0
+				r = &c
+			}
 			out = append(out, RFQView{r, x.nameOf(r.From), x.nameOf(r.To)})
 		}
 	}

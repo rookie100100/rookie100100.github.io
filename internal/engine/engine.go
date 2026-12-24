@@ -134,6 +134,9 @@ type Market struct {
 	Resolutions []*Resolution `json:"resolutions,omitempty"` // proposed results, oldest first
 	Bids        []*Order      `json:"bids"`                  // best first, then oldest first
 	Asks        []*Order      `json:"asks"`
+	// Masked hides every price, result and P&L of a finished market from the
+	// site and the API (see mask.go). The values here stay real.
+	Masked bool `json:"masked,omitempty"`
 }
 
 // Leg is one side of a spread market.
@@ -279,6 +282,7 @@ type Fill struct {
 	Remaining *int64    `json:"remaining,omitempty"` // left on the order after this fill (not on catch-up)
 	Taker     bool      `json:"taker"`
 	Time      time.Time `json:"time"`
+	Masked    bool      `json:"masked,omitempty"`
 	userID    int64
 }
 
@@ -313,6 +317,7 @@ type News struct {
 	Text     string    `json:"text"`
 	MarketID int64     `json:"marketId,omitempty"` // the market it's about, if any
 	Time     time.Time `json:"time"`
+	Masked   bool      `json:"masked,omitempty"` // amounts in Text show as ***
 }
 
 const maxNews = 50
@@ -380,7 +385,7 @@ func (x *Exchange) DeleteNews(uid, id int64) error {
 func (x *Exchange) NewsFeed() []NewsView {
 	out := []NewsView{}
 	for _, n := range slices.Backward(x.st.News) {
-		v := NewsView{ID: n.ID, Text: n.Text, MarketID: n.MarketID, Time: n.Time}
+		v := NewsView{ID: n.ID, Text: n.shown(), MarketID: n.MarketID, Time: n.Time}
 		if n.UserID != 0 {
 			v.By = x.nameOf(n.UserID)
 		}
@@ -1219,6 +1224,7 @@ func (x *Exchange) Edit(mid int64, question, description string, seriesID, tick 
 //	open     PENDING/CLOSED -> OPEN; AUCTION -> uncross, then OPEN
 //	close    AUCTION/OPEN -> CLOSED (all orders cancelled)
 //	settle   any live state -> SETTLED at value (orders cancelled)
+//	mask     SETTLED/REJECTED: show its prices, result and P&L as ***; unmask undoes it
 func (x *Exchange) Action(mid int64, action string, value int64, ends *time.Time) error {
 	m := x.markets[mid]
 	if m == nil {
@@ -1317,6 +1323,12 @@ func (x *Exchange) Action(mid int64, action string, value int64, ends *time.Time
 				x.Action(d.ID, "settle", r, nil)
 			}
 		}
+	case "mask", "unmask":
+		if m.Status != Settled && m.Status != Rejected {
+			return bad
+		}
+		m.Masked = action == "mask"
+		x.touchHolders(m)
 	default:
 		return errors.New("Unknown action.")
 	}

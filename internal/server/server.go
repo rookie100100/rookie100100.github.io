@@ -689,6 +689,8 @@ func (s *Server) cmd(w http.ResponseWriter, r *http.Request) {
 		}
 	case "admin.notice":
 		err = x.SendNotice(c.Name, c.Text)
+	case "admin.newsMask": // affirm: hide the amounts, else show them again
+		err = x.MaskNews(c.Value, c.Affirm)
 	case "news":
 		err = x.PostNews(u.ID, c.Text, c.MarketID)
 	case "news.del":

@@ -20,9 +20,11 @@ const ORDER = { OPEN: 0, AUCTION: 1, PENDING: 2, CLOSED: 3, SETTLED: 4, PROPOSED
 const num = v => String(Number(v.toFixed(2)));
 // Stored price units per 1 as shown: 1 for Yes/No (cents), else 100 × the market's multiplier.
 const per = m => m.kind === 'BINARY' ? 1 : 100 * (m.mult || 1);
-const fp = (m, c) => c == null ? '—' : m.kind === 'BINARY' ? `${c}¢` : num(c / per(m));
+// A masked market's prices, result and P&L come as '***' (NaN once we do maths on them).
+const MASK = '***', hid = c => c === MASK || Number.isNaN(c);
+const fp = (m, c) => c == null ? '—' : hid(c) ? MASK : m.kind === 'BINARY' ? `${c}¢` : num(c / per(m));
 const money = c => (c < 0 ? '-' : '') + '$' + Math.abs(c / 100).toFixed(2);
-const signed = c => `<span class="${c > 0.5 ? 'pos' : c < -0.5 ? 'neg' : ''}">${c > 0.5 ? '+' : ''}${money(c)}</span>`;
+const signed = c => hid(c) ? MASK : `<span class="${c > 0.5 ? 'pos' : c < -0.5 ? 'neg' : ''}">${c > 0.5 ? '+' : ''}${money(c)}</span>`;
 const kfmt = n => n >= 1000 ? num(n / 1000) + 'k' : String(n);
 const seriesName = id => (S.series.find(s => s.id === id) || {}).name || '';
 const sydney = (t, o) => new Date(t).toLocaleString('en-AU', { timeZone: 'Australia/Sydney', ...o });
@@ -54,6 +56,7 @@ const pill = m => `<span class="pill ${m.status}">${STATUS[m.status]}${m.status 
 
 // The value a market "shows": settlement, auction indicative, mid, last.
 function headline(m) {
+  if (m.masked) return MASK;
   if (m.settle != null) return m.settle;
   if (m.status === 'AUCTION') return m.indPrice ?? m.last ?? null;
   if (m.bid != null && m.ask != null) return Math.round((m.bid + m.ask) / 2 / m.tick) * m.tick;
@@ -63,25 +66,29 @@ function headline(m) {
 // its settlement, mid or last, whichever it shows.
 const impliedNote = (m, r) => r.implied ? ` · ${r.implied} implied: see your ${m.legs.map(l => l.name).join(' and ')} positions` : '';
 const spreadName = m => m.legs.map(l => esc(l.name)).join(' − ');
-const legFair = (m, l) => { const u = S.byId[l.marketId], h = u ? headline(u) : null; return h == null ? null : h / per(u) * per(m); }; // in m's price units
-function spreadFair(m) { const [a, b] = m.legs.map(l => legFair(m, l)); return a == null || b == null ? null : a - b; }
+const legFair = (m, l) => { const u = S.byId[l.marketId], h = u ? headline(u) : null; return h == null || hid(h) ? h : h / per(u) * per(m); }; // in m's price units
+function spreadFair(m) { const [a, b] = m.legs.map(l => legFair(m, l)); return a == null || b == null ? null : hid(a) || hid(b) ? MASK : a - b; }
 const kindOrFair = m => m.legs ? `Fair ${fp(m, spreadFair(m))} (${m.legs.map(l => `${esc(l.name)} ${fp(m, legFair(m, l))}`).join(' − ')})` : kindShort(m);
 // iPhone's decimal keypad has no minus key, so spreads get the full keyboard.
 const keypad = m => m?.legs ? 'text' : 'decimal';
 function mark(m) {
+  if (m.masked) return NaN;
   if (m.settle != null) return m.settle;
   if (m.status !== 'AUCTION' && m.bid != null && m.ask != null) return (m.bid + m.ask) / 2;
   if (m.last != null) return m.last;
   return m.kind === 'BINARY' ? 50 : 0;
 }
 function bigValue(m) {
+  if (m.masked) return `${MASK}<small>${STATUS[m.status].toLowerCase()}</small>`;
   const h = headline(m);
   if (m.status === 'SETTLED') return m.kind === 'BINARY' ? (m.settle ? 'YES' : 'NO') + '<small>resolved</small>' : `${fp(m, m.settle)}<small>settled</small>`;
   if (h == null) return `—<small>no trades</small>`;
   if (m.kind === 'BINARY') return `${h}%<small>${m.status === 'AUCTION' ? 'indicative' : 'chance'}</small>`;
   return `${fp(m, h)}<small>${m.status === 'AUCTION' ? 'indicative' : m.bid != null && m.ask != null ? 'mid' : 'last'}</small>`;
 }
-function pnlOf(p) { const m = S.byId[p.marketId]; return m?.status === 'REJECTED' ? 0 : m ? p.cash + p.qty * mark(m) : p.pnl; }
+function pnlOf(p) { const m = S.byId[p.marketId]; return m?.status === 'REJECTED' ? 0 : m ? m.masked ? NaN : p.cash + p.qty * mark(m) : p.pnl; }
+// Your P&L over every market; the server adds up the masked ones.
+const myTotal = () => S.me.positions.reduce((a, p) => a + (pnlOf(p) || 0), S.me.maskedPnl || 0);
 
 // ---------------------------------------------------------------- network
 async function post(url, body) {
@@ -212,7 +219,7 @@ function mini(m, w = 280, h = 56) {
 function chart(m) {
   const d = S.details[m.id] || {}, tr = d.chart || [], qs = d.quotes || [];
   const W = phone() ? 400 : 760, H = phone() ? 230 : 240, P = { l: 8, r: 46, t: 10, b: 22 };
-  if (!tr.length && !qs.length) return `<svg class="chart" viewBox="0 0 ${W} ${H}"><text x="${W / 2}" y="${H / 2}" text-anchor="middle" fill="#9aa3af" font-size="13">No orders or trades yet</text></svg>`;
+  if (!tr.length && !qs.length) return `<svg class="chart" viewBox="0 0 ${W} ${H}"><text x="${W / 2}" y="${H / 2}" text-anchor="middle" fill="#9aa3af" font-size="13">${m.masked ? MASK : 'No orders or trades yet'}</text></svg>`;
   const live = m.status === 'OPEN';
   const all = [...tr.map(p => p[1]), ...qs.flatMap(q => [q.b, q.a]).filter(v => v != null)], ok = inliers(all, m);
   const vals = all.filter(ok);
@@ -285,7 +292,7 @@ function render() {
 }
 function renderUser() {
   if (!S.me) return setHTML($('#userbox'), `<button class="btn" id="btn-login">Log in</button>`);
-  const pnl = S.me.positions.reduce((a, p) => a + pnlOf(p), 0);
+  const pnl = myTotal();
   setHTML($('#userbox'), `<a class="user-chip" href="#/portfolio"><b>${esc(S.me.realName || S.me.name)}${S.me.anon ? ' <span class="muted" title="Anonymous: others see ' + esc(S.me.name) + '">🕶</span>' : ''}</b><span class="num">${signed(pnl)}</span></a>
     <button class="link-btn" id="btn-logout" title="Log out">Log out</button>`);
 }
@@ -312,6 +319,7 @@ function seriesWhen(s) {
   return `Live ${sydney(t, { weekday: 'short', day: 'numeric', month: 'short', ...hm })} · Resolves end of lecture (expected ${sydney(new Date(t.getTime() + RESOLVE_AFTER), hm)})`;
 }
 function valText(m) {
+  if (m.masked) return MASK;
   if (m.status === 'SETTLED') return m.kind === 'BINARY' ? (m.settle ? 'YES' : 'NO') : fp(m, m.settle);
   const h = headline(m);
   return h == null ? '—' : m.kind === 'BINARY' ? h + '%' : fp(m, h);
@@ -391,7 +399,7 @@ function renderMarket(id) {
     ${m.description ? `<div class="mk-desc">${esc(m.description)}</div>` : ''}</div></div>`);
   const d = S.details[id] || { bids: [], asks: [], trades: [], chart: [] };
   setHTML($('#mk-stats'), `<div class="stats">
-    <div class="stat"><div class="k">${m.status === 'SETTLED' ? 'Result' : m.status === 'AUCTION' ? 'Indicative' : m.kind === 'BINARY' ? 'Chance' : 'Price'}</div><div class="v">${m.status === 'SETTLED' ? (m.kind === 'BINARY' ? (m.settle ? 'YES' : 'NO') : fp(m, m.settle)) : (() => { const h = headline(m); return h == null ? '—' : m.kind === 'BINARY' ? h + '%' : fp(m, h); })()}</div></div>
+    <div class="stat"><div class="k">${m.status === 'SETTLED' ? 'Result' : m.status === 'AUCTION' ? 'Indicative' : m.kind === 'BINARY' ? 'Chance' : 'Price'}</div><div class="v">${m.masked ? MASK : m.status === 'SETTLED' ? (m.kind === 'BINARY' ? (m.settle ? 'YES' : 'NO') : fp(m, m.settle)) : (() => { const h = headline(m); return h == null ? '—' : m.kind === 'BINARY' ? h + '%' : fp(m, h); })()}</div></div>
     <div class="stat"><div class="k">Best bid</div><div class="v pos">${m.status === 'AUCTION' ? '—' : fp(m, m.bid)}</div></div>
     <div class="stat"><div class="k">Best ask</div><div class="v neg">${m.status === 'AUCTION' ? '—' : fp(m, m.ask)}</div></div>
     <div class="stat"><div class="k">Last</div><div class="v">${fp(m, m.last)}</div></div>
@@ -704,7 +712,7 @@ function renderMine(m) {
 function renderHolders(m, hs) {
   const mk = mark(m);
   setHTML($('#mk-hold'), `<h3>Top holders</h3>${hs.length ? `<table class="holders"><tr><th>Trader</th><th class="r">Net</th><th class="r">P&amp;L</th></tr>${hs.slice(0, 15).map(h =>
-    `<tr class="${h.name === S.me?.name ? 'my' : ''}"><td class="who">${who(h.name)}</td><td class="r ${h.qty > 0 ? 'pos' : h.qty < 0 ? 'neg' : 'muted'}">${h.qty > 0 ? '+' : ''}${h.qty || 'flat'}</td><td class="r">${signed(h.cash + h.qty * mk)}</td></tr>`).join('')}</table>`
+    `<tr class="${h.name === S.me?.name ? 'my' : ''}"><td class="who">${who(h.name)}</td><td class="r ${h.qty > 0 ? 'pos' : h.qty < 0 ? 'neg' : 'muted'}">${h.qty > 0 ? '+' : ''}${h.qty || 'flat'}</td><td class="r">${signed(m.masked ? NaN : h.cash + h.qty * mk)}</td></tr>`).join('')}</table>`
     : `<div class="muted" style="font-size:13px">No trades yet.</div>`}`);
 }
 
@@ -725,7 +733,7 @@ function renderCounter(m) {
 
 // Anyone can propose a result; it settles at VOTES affirms (proposer included) or is thrown out at VOTES disputes.
 const VOTES = 5;
-const resText = (m, v) => m.kind === 'BINARY' ? (v ? 'YES' : 'NO') : isOpt(m) ? `result ${fp(m, v)}` : fp(m, v);
+const resText = (m, v) => hid(v) ? MASK : m.kind === 'BINARY' ? (v ? 'YES' : 'NO') : isOpt(m) ? `result ${fp(m, v)}` : fp(m, v);
 const voters = ns => ns.length ? ns.map(who).join(', ') : '<span class="muted">nobody yet</span>';
 function renderResolution(m) {
   const el = $('#mk-res'), rs = m.resolutions || [], live = rs.at(-1)?.status === 'VOTING' ? rs.at(-1) : null;
@@ -789,7 +797,7 @@ function renderMarketAdmin(m) {
   const el = $('#mk-admin');
   el.hidden = !S.me?.admin;
   if (!S.me?.admin) return;
-  const key = m.id + m.status + S.series.length;
+  const key = m.id + m.status + S.series.length + !!m.masked;
   if (el._k === key) return;
   el._k = key;
   const st = m.status, b = (a, label, cls = '') => `<button class="btn btn-sm ${cls}" data-mact="${a}">${label}</button>`;
@@ -799,6 +807,7 @@ function renderMarketAdmin(m) {
   if (st === 'AUCTION') h += b('open', 'Uncross & open', 'btn-dark') + b('close', 'Close');
   if (st === 'OPEN') h += b('close', 'Close');
   if (st !== 'PROPOSED' && st !== 'REJECTED') h += b('void', 'Force reject (void)', 'btn-red');
+  if (st === 'SETTLED' || st === 'REJECTED') h += m.masked ? b('unmask', 'Show values') : b('mask', 'Mask values (***)');
   h += `</div>`;
   if (st !== 'PROPOSED' && st !== 'REJECTED') {
     h += `<div class="btns">${m.kind === 'BINARY' ? b('settle-yes', 'Settle YES', 'btn-green') + b('settle-no', 'Settle NO', 'btn-red')
@@ -1031,7 +1040,7 @@ function rfqPeople() {
   const by = {};
   for (const t of S.me?.rfqTrades || []) {
     const m = S.byId[t.marketId], r = by[t.with] || (by[t.with] = { name: t.with, n: 0, pnl: 0, ts: [] });
-    const pnl = !m || m.status === 'REJECTED' ? 0 : t.qty * (t.side === 'BUY' ? mark(m) - t.price : t.price - mark(m));
+    const pnl = !m || m.masked || m.status === 'REJECTED' ? 0 : t.qty * (t.side === 'BUY' ? mark(m) - t.price : t.price - mark(m));
     r.n++; r.pnl += pnl; r.ts.push({ ...t, m, pnl });
   }
   return Object.values(by).sort((a, b) => b.pnl - a.pnl);
@@ -1050,7 +1059,7 @@ function rfqPanel() {
 function renderPortfolio() {
   const v = $('#view');
   if (!S.me) return setHTML(v, `<div class="empty">Log in to see your portfolio.<br><br><button class="btn btn-dark" data-login>Log in</button></div>`);
-  const ps = S.me.positions, total = ps.reduce((a, p) => a + pnlOf(p), 0);
+  const ps = S.me.positions, total = myTotal();
   const open = ps.filter(p => p.qty !== 0);
   const rank = S.lb.find(r => r.name === S.me.name);
   setHTML(v, `<div class="page-h"><h1>Portfolio</h1></div>
@@ -1110,7 +1119,7 @@ function renderTrader(id) {
   if (!row && !d) return setHTML(v, `<div class="empty">${S.tr[id]?.err ? esc(S.tr[id].err) : 'Loading…'}</div>`);
   const name = row?.name || d.name, ps = (d?.positions || []).filter(p => S.byId[p.marketId]);
   setHTML(v, `<div class="page-h"><h1>${esc(name)}</h1><a class="muted" href="#/leaderboard">← Leaderboard</a></div>
-    <div class="kpis"><div class="kpi"><div class="k">Total P&amp;L</div><div class="v">${signed(row ? row.pnl : ps.reduce((a, p) => a + pnlOf(p), 0))}</div></div>
+    <div class="kpis"><div class="kpi"><div class="k">Total P&amp;L</div><div class="v">${signed(row ? row.pnl : ps.reduce((a, p) => a + (pnlOf(p) || 0), 0))}</div></div>
       <div class="kpi" title="Settled markets only, each scaled so its winners share $100"><div class="k">Equal-weighted</div><div class="v">${row ? signed(row.equal || 0) : '—'}</div></div>
       <div class="kpi"><div class="k">Rank</div><div class="v">${row ? '#' + row.rank : '—'}</div></div>
       <div class="kpi"><div class="k">Trades</div><div class="v">${row ? row.trades : '—'}</div></div>

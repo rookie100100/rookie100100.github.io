@@ -1,6 +1,8 @@
 package engine
 
 import (
+	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 )
@@ -665,5 +667,38 @@ func TestSetMult(t *testing.T) {
 	}
 	if x.SetMult(b, m.ID, 2) == nil {
 		t.Fatal("a settled market's multiplier is fixed")
+	}
+}
+
+func TestMask(t *testing.T) {
+	x, _, _, admin, a, b := setup(t)
+	m, _ := x.Propose(a, MarketSpec{Question: "Secret number?", Kind: Numeric, Tick: 1})
+	order(t, x, a, m, Sell, 7_77, 3, false)
+	order(t, x, b, m, Buy, 7_77, 3, false)
+	if x.Action(m.ID, "mask", 0, nil) == nil {
+		t.Fatal("a live market can't be masked")
+	}
+	x.Action(m.ID, "settle", 9_99, nil)
+	total := x.MeView(b).PnL
+	if err := x.Action(m.ID, "mask", 0, nil); err != nil {
+		t.Fatal(err)
+	}
+	me := x.MeView(b)
+	if me.PnL != total || me.MaskedPnL != total {
+		t.Fatalf("totals should stay right: %v %v", me.PnL, me.MaskedPnL)
+	}
+	for name, v := range map[string]any{"summary": x.Summary(m), "detail": x.Detail(m), "book": x.Book(m), "positions": me.Positions,
+		"trader": x.Trader(b, false, false), "bot": x.BotMe(b), "fills": x.FillsSince(b, 0)} {
+		j, err := json.Marshal(v)
+		if s := string(j); err != nil || !strings.Contains(s, `"***"`) || strings.Contains(s, "777") || strings.Contains(s, "999") || strings.Contains(s, "2331") || strings.Contains(s, "666") {
+			t.Errorf("%s: %v %s", name, err, s)
+		}
+	}
+	x.PostNews(admin, "In 2018 we made 12 M in 3 days, worst -40k, best $3.5M+", 0)
+	x.MaskNews(x.st.News[0].ID, true)
+	want := "In 2018 we made *** in 3 days, worst ***, best ***"
+	ns := x.MeView(b).Notices
+	if x.NewsFeed()[0].Text != want || ns[len(ns)-1].Text != want {
+		t.Fatal(x.NewsFeed()[0].Text)
 	}
 }

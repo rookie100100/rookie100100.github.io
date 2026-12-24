@@ -1055,7 +1055,7 @@ function renderPortfolio() {
   const rank = S.lb.find(r => r.name === S.me.name);
   setHTML(v, `<div class="page-h"><h1>Portfolio</h1></div>
     <div class="kpis"><div class="kpi"><div class="k">Total P&amp;L</div><div class="v">${signed(total)}</div></div>
-      <div class="kpi" title="Every market scaled so its winners share $100"><div class="k">Equal-weighted</div><div class="v">${rank ? signed(rank.equal || 0) : '—'}</div></div>
+      <div class="kpi" title="Settled markets only, each scaled so its winners share $100"><div class="k">Equal-weighted</div><div class="v">${rank ? signed(rank.equal || 0) : '—'}</div></div>
       <div class="kpi"><div class="k">Open positions</div><div class="v">${open.length}</div></div>
       <div class="kpi"><div class="k">Open orders</div><div class="v">${S.me.orders.length}</div></div>
       <div class="kpi"><div class="k">Rank</div><div class="v">${rank ? '#' + rank.rank : '—'}</div></div></div>
@@ -1111,7 +1111,7 @@ function renderTrader(id) {
   const name = row?.name || d.name, ps = (d?.positions || []).filter(p => S.byId[p.marketId]);
   setHTML(v, `<div class="page-h"><h1>${esc(name)}</h1><a class="muted" href="#/leaderboard">← Leaderboard</a></div>
     <div class="kpis"><div class="kpi"><div class="k">Total P&amp;L</div><div class="v">${signed(row ? row.pnl : ps.reduce((a, p) => a + pnlOf(p), 0))}</div></div>
-      <div class="kpi" title="Every market scaled so its winners share $100"><div class="k">Equal-weighted</div><div class="v">${row ? signed(row.equal || 0) : '—'}</div></div>
+      <div class="kpi" title="Settled markets only, each scaled so its winners share $100"><div class="k">Equal-weighted</div><div class="v">${row ? signed(row.equal || 0) : '—'}</div></div>
       <div class="kpi"><div class="k">Rank</div><div class="v">${row ? '#' + row.rank : '—'}</div></div>
       <div class="kpi"><div class="k">Trades</div><div class="v">${row ? row.trades : '—'}</div></div>
       <div class="kpi"><div class="k">Volume</div><div class="v">${row ? row.volume || 0 : '—'}</div></div></div>
@@ -1257,7 +1257,7 @@ function renderTape() {
       : `<div class="muted">No trades yet.</div>`}</div>`);
 }
 function renderLeaderboard() {
-  setHTML($('#view'), `<div class="page-h"><h1>Leaderboard</h1><span class="muted">Ranked by equal-weighted P&amp;L: every market is scaled so its winners share $100, whatever its multiplier or volume</span></div>
+  setHTML($('#view'), `<div class="page-h"><h1>Leaderboard</h1><span class="muted">Ranked by equal-weighted P&amp;L: each settled market is scaled so its winners share $100, whatever its multiplier or volume. Open markets count once they settle</span></div>
     ${S.me ? '' : `<div class="login-bar">Log in to trade and get on the board.<button class="btn btn-dark btn-sm" data-login>Log in</button></div>`}
     <div class="panel">${S.lb.length ? `<table class="lb"><tr><th>#</th><th>Name</th><th class="r">Trades</th><th class="r">Volume</th><th class="r">Realized</th><th class="r">Unrealized</th><th class="r">P&amp;L</th><th class="r">Equal-weighted</th></tr>
       ${S.lb.map(r => `<tr class="${r.name === S.me?.name ? 'me' : ''}"><td>${r.rank}</td><td>${r.anon ? `<span class="muted" title="Anonymous">${esc(r.name)}</span>` : `<a class="qlink" href="#/u/${r.id}">${esc(r.name)}</a>`}</td><td class="r">${r.trades}</td><td class="r">${r.volume || 0}</td><td class="r">${signed(r.realized || 0)}</td><td class="r">${signed(r.unrealized || 0)}</td><td class="r">${signed(r.pnl)}</td><td class="r"><b>${signed(r.equal || 0)}</b></td></tr>`).join('')}</table>`

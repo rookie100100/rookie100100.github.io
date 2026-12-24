@@ -23,9 +23,12 @@ const num = v => String(Number(v.toFixed(2)));
 const per = m => m.kind === 'BINARY' ? 1 : 100 * (m.mult || 1);
 // A masked market's prices, result and P&L come as '***' (NaN once we do maths on them).
 const MASK = '***', hid = c => c === MASK || Number.isNaN(c);
-const fp = (m, c) => c == null ? '—' : hid(c) ? MASK : m.kind === 'BINARY' ? `${c}¢` : num(c / per(m));
+// As shown: P&L is '$***', and so are the prices of a market that asks for a money amount.
+const moneyQ = m => m && m.kind !== 'BINARY' && /\$|\b(AUD|USD|dollars?|profits?|P\s?[\/&]?\s?L|PnL)\b/i.test(m.question || '');
+const masked = m => moneyQ(m) ? '$' + MASK : MASK;
+const fp = (m, c) => c == null ? '—' : hid(c) ? masked(m) : m.kind === 'BINARY' ? `${c}¢` : num(c / per(m));
 const money = c => (c < 0 ? '-' : '') + '$' + Math.abs(c / 100).toFixed(2);
-const signed = c => hid(c) ? MASK : `<span class="${c > 0.5 ? 'pos' : c < -0.5 ? 'neg' : ''}">${c > 0.5 ? '+' : ''}${money(c)}</span>`;
+const signed = c => hid(c) ? '$' + MASK : `<span class="${c > 0.5 ? 'pos' : c < -0.5 ? 'neg' : ''}">${c > 0.5 ? '+' : ''}${money(c)}</span>`;
 const kfmt = n => n >= 1000 ? num(n / 1000) + 'k' : String(n);
 const seriesName = id => (S.series.find(s => s.id === id) || {}).name || '';
 const sydney = (t, o) => new Date(t).toLocaleString('en-AU', { timeZone: 'Australia/Sydney', ...o });
@@ -80,7 +83,7 @@ function mark(m) {
   return m.kind === 'BINARY' ? 50 : 0;
 }
 function bigValue(m) {
-  if (m.masked) return `${MASK}<small>${STATUS[m.status].toLowerCase()}</small>`;
+  if (m.masked) return `${masked(m)}<small>${STATUS[m.status].toLowerCase()}</small>`;
   const h = headline(m);
   if (m.status === 'SETTLED') return m.kind === 'BINARY' ? (m.settle ? 'YES' : 'NO') + '<small>resolved</small>' : `${fp(m, m.settle)}<small>settled</small>`;
   if (h == null) return `—<small>no trades</small>`;
@@ -221,7 +224,7 @@ function mini(m, w = 280, h = 56) {
 function chart(m) {
   const d = S.details[m.id] || {}, tr = d.chart || [], qs = d.quotes || [];
   const W = phone() ? 400 : 760, H = phone() ? 230 : 240, P = { l: 8, r: 46, t: 10, b: 22 };
-  if (!tr.length && !qs.length) return `<svg class="chart" viewBox="0 0 ${W} ${H}"><text x="${W / 2}" y="${H / 2}" text-anchor="middle" fill="#9aa3af" font-size="13">${m.masked ? MASK : 'No orders or trades yet'}</text></svg>`;
+  if (!tr.length && !qs.length) return `<svg class="chart" viewBox="0 0 ${W} ${H}"><text x="${W / 2}" y="${H / 2}" text-anchor="middle" fill="#9aa3af" font-size="13">${m.masked ? masked(m) : 'No orders or trades yet'}</text></svg>`;
   const live = m.status === 'OPEN';
   const all = [...tr.map(p => p[1]), ...qs.flatMap(q => [q.b, q.a]).filter(v => v != null)], ok = inliers(all, m);
   const vals = all.filter(ok);
@@ -322,7 +325,7 @@ function seriesWhen(s) {
   return `Live ${sydney(t, { weekday: 'short', day: 'numeric', month: 'short', ...hm })} · Resolves end of lecture (expected ${sydney(new Date(t.getTime() + RESOLVE_AFTER), hm)})`;
 }
 function valText(m) {
-  if (m.masked) return MASK;
+  if (m.masked) return masked(m);
   if (m.status === 'SETTLED') return m.kind === 'BINARY' ? (m.settle ? 'YES' : 'NO') : fp(m, m.settle);
   const h = headline(m);
   return h == null ? '—' : m.kind === 'BINARY' ? h + '%' : fp(m, h);
@@ -545,7 +548,7 @@ function renderMarket(id) {
     ${m.description ? `<div class="mk-desc">${esc(m.description)}</div>` : ''}</div></div>`);
   const d = S.details[id] || { bids: [], asks: [], trades: [], chart: [] };
   setHTML($('#mk-stats'), `<div class="stats">
-    <div class="stat"><div class="k">${m.status === 'SETTLED' ? 'Result' : m.status === 'AUCTION' ? 'Indicative' : m.kind === 'BINARY' ? 'Chance' : 'Price'}</div><div class="v">${m.masked ? MASK : m.status === 'SETTLED' ? (m.kind === 'BINARY' ? (m.settle ? 'YES' : 'NO') : fp(m, m.settle)) : (() => { const h = headline(m); return h == null ? '—' : m.kind === 'BINARY' ? h + '%' : fp(m, h); })()}</div></div>
+    <div class="stat"><div class="k">${m.status === 'SETTLED' ? 'Result' : m.status === 'AUCTION' ? 'Indicative' : m.kind === 'BINARY' ? 'Chance' : 'Price'}</div><div class="v">${m.masked ? masked(m) : m.status === 'SETTLED' ? (m.kind === 'BINARY' ? (m.settle ? 'YES' : 'NO') : fp(m, m.settle)) : (() => { const h = headline(m); return h == null ? '—' : m.kind === 'BINARY' ? h + '%' : fp(m, h); })()}</div></div>
     <div class="stat"><div class="k">Best bid</div><div class="v pos">${m.status === 'AUCTION' ? '—' : fp(m, m.bid)}</div></div>
     <div class="stat"><div class="k">Best ask</div><div class="v neg">${m.status === 'AUCTION' ? '—' : fp(m, m.ask)}</div></div>
     <div class="stat"><div class="k">Last</div><div class="v">${fp(m, m.last)}</div></div>
@@ -879,7 +882,7 @@ function renderCounter(m) {
 
 // Anyone can propose a result; it settles at VOTES affirms (proposer included) or is thrown out at VOTES disputes.
 const VOTES = 5;
-const resText = (m, v) => hid(v) ? MASK : m.kind === 'BINARY' ? (v ? 'YES' : 'NO') : isOpt(m) ? `result ${fp(m, v)}` : fp(m, v);
+const resText = (m, v) => hid(v) ? masked(m) : m.kind === 'BINARY' ? (v ? 'YES' : 'NO') : isOpt(m) ? `result ${fp(m, v)}` : fp(m, v);
 const voters = ns => ns.length ? ns.map(who).join(', ') : '<span class="muted">nobody yet</span>';
 function renderResolution(m) {
   const el = $('#mk-res'), rs = m.resolutions || [], live = rs.at(-1)?.status === 'VOTING' ? rs.at(-1) : null;

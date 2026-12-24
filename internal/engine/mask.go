@@ -107,7 +107,7 @@ var amounts = regexp.MustCompile(`[-+]?\$?\d[\d.,]*\s?[kKmMbB]\b\+?|[-+]?\$\d[\d
 
 func (n *News) shown() string {
 	if n.Masked {
-		return amounts.ReplaceAllString(n.Text, "***")
+		return amounts.ReplaceAllString(n.Text, "$$***") // $$ is a literal $
 	}
 	return n.Text
 }

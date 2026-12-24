@@ -696,7 +696,7 @@ func TestMask(t *testing.T) {
 	}
 	x.PostNews(admin, "In 2018 we made 12 M in 3 days, worst -40k, best $3.5M+", 0)
 	x.MaskNews(x.st.News[0].ID, true)
-	want := "In 2018 we made *** in 3 days, worst ***, best ***"
+	want := "In 2018 we made $*** in 3 days, worst $***, best $***"
 	ns := x.MeView(b).Notices
 	if x.NewsFeed()[0].Text != want || ns[len(ns)-1].Text != want {
 		t.Fatal(x.NewsFeed()[0].Text)

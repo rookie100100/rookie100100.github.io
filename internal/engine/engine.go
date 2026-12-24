@@ -320,7 +320,7 @@ type News struct {
 	Text     string    `json:"text"`
 	MarketID int64     `json:"marketId,omitempty"` // the market it's about, if any
 	Time     time.Time `json:"time"`
-	Masked   bool      `json:"masked,omitempty"` // amounts in Text show as ***
+	Masked   bool      `json:"masked,omitempty"` // amounts in Text show as $***
 }
 
 const maxNews = 50

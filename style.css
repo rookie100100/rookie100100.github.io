@@ -324,7 +324,7 @@ html, dialog { filter: none !important; }
 /* ---------------------------------------------------------------- coin flips */
 .series.flips { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr)); gap: 16px; }
 .flips .series-h { grid-column: 1 / -1; }
-.flip-card { height: 236px; overflow: hidden; }
+.srow.flip-card { height: 276px; }
 .srow.flip-card { grid-template-columns: minmax(0, 1fr) auto; grid-template-rows: auto minmax(0, 1fr) auto; gap: 12px; }
 .srow.flip-card:active { scale: 1; }
 .flip-card.won { background: var(--green-bg); }
@@ -335,9 +335,10 @@ html, dialog { filter: none !important; }
 .flip-card .flip-btn:disabled { cursor: default; }
 .fc-ctl { flex: 1; min-width: 0; display: grid; gap: 8px; }
 .fc-seg, .fc-stake { display: flex; gap: 6px; align-items: center; }
-.fc-ctl button { flex: 1; height: 34px; padding: 0 8px; border: 0; border-radius: 10px; background: #eef0f3; color: var(--muted); font: inherit; font-weight: 580; cursor: pointer; }
-.fc-ctl button.on { background: var(--blue); color: #fff; }
-.fc-stake input { width: 62px; height: 34px; padding: 0 8px; border: 1px solid var(--line); border-radius: 10px; font: inherit; font-weight: 580; background: #fff; color: inherit; }
+.fc-seg button, .fc-stake button { flex: 1; height: 34px; padding: 0 8px; border: 0; border-radius: 10px; background: #eef0f3; color: var(--muted); font: inherit; font-weight: 580; cursor: pointer; }
+.fc-seg button.on { background: var(--blue); color: #fff; }
+.fc-stake input { width: 62px; } .fc-ctl .pick-wrap input { width: 100%; }
+.fc-ctl input { height: 34px; padding: 0 8px; border: 1px solid var(--line); border-radius: 10px; font: inherit; font-weight: 580; background: #fff; color: inherit; }
 
 .coin-stage { --d: 76px; --r: 0deg; position: relative; width: var(--d); height: var(--d); flex: none; perspective: 600px; }
 .coin-stage.tails { --r: 180deg; }

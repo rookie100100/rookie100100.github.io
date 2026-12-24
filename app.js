@@ -3,7 +3,7 @@
 
 const S = {
   me: null, series: [], markets: [], byId: {}, details: {}, lb: [], tr: {}, offset: 0, adminLogin: false,
-  flips: [], flipForm: { call: 'HEADS', stake: '10' },
+  flips: [], flipForm: { call: 'HEADS', stake: '10', to: '' },
   cat: 'all', q: '', ticket: { mid: 0, side: 'BUY', price: '', theo: '', spread: '', qty: '1', exp: 'gto', custom: '', ao: false },
 };
 // API: '' when this server serves the page; the server's URL when the page is on GitHub Pages (config.js).
@@ -368,7 +368,7 @@ function renderHome() {
   setHTML($('#home-login'), S.me ? '' : `<div class="login-bar">Log in with your name to trade and propose markets.<button class="btn btn-dark btn-sm" data-login>Log in</button></div>`);
   const count = f => S.markets.filter(m => m.status !== 'REJECTED' && !settledExotic(m) && f(m)).length;
   const tabs = [['all', 'All', count(m => m.status !== 'PROPOSED')],
-    ['flips', 'Coin flips', S.flips.filter(f => f.status !== 'DONE').length],
+    ['flips', 'Coin flips', S.flips.filter(f => f.status === 'OPEN' || f.status === 'FLIPPING').length],
     ...S.series.map(s => [String(s.id), s.name, count(m => m.seriesId === s.id && m.status !== 'PROPOSED')]),
     ['other', 'Other', count(m => m.seriesId === 0 && m.status !== 'PROPOSED')],
     ['proposed', 'Proposed', count(m => m.status === 'PROPOSED')]];
@@ -391,6 +391,7 @@ const LAND_MS = 1200; // matches the landing animation in style.css
 const COIN = `<div class="coin-toss"><div class="coin"><i class="cf ch">H</i><i class="cf ct">T</i></div></div><div class="coin-sh"></div>`;
 const side = s => s === 'HEADS' ? 'heads' : 'tails', otherSide = s => s === 'HEADS' ? 'tails' : 'heads';
 const inFlip = f => !!S.me && (f.from === S.me.name || f.to === S.me.name);
+const askedMe = f => !!S.me && f.status === 'OPEN' && f.ask === S.me.name;
 const landed = f => f.status === 'DONE' && !((S.landing || {})[f.id] > Date.now()); // result can be shown
 const flipWinner = f => f.result === f.call ? f.from : f.to;
 const bucks = f => '$' + f.stake / 100;
@@ -413,12 +414,13 @@ function checkFlips() {
         if (mine && S.me && !(d.open && +d.dataset.id === f.id)) toast(`🪙 ${flipMsg(f)} (coin flip, ${side(f.result)})`);
         render();
       }, LAND_MS);
-    } else if (f.status === 'OPEN' && !was[f.id] && S.me && !inFlip(f) && route().page !== 'home') toast(`🪙 ${f.from} wants to flip a coin for ${bucks(f)}`);
+    } else if (f.status === 'OPEN' && !was[f.id] && S.me && !inFlip(f) && !f.ask && route().page !== 'home') toast(`🪙 ${f.from} wants to flip a coin for ${bucks(f)}`);
+    else if (f.status === 'DECLINED' && was[f.id] === 'OPEN' && inFlip(f)) toast(`🪙 ${f.ask} passed on your flip`);
   }
 }
 // The coin wobbles on the caller's side while waiting, spins in the air, then lands on the result.
 function setCoin(el, f) {
-  const st = f.status === 'OPEN' ? 'idle' : f.status === 'FLIPPING' ? 'spin' : ['spin', 'land'].includes(el.dataset.st) ? 'land' : 'still';
+  const st = f.status === 'OPEN' ? 'idle' : f.status === 'DECLINED' ? 'still' : f.status === 'FLIPPING' ? 'spin' : ['spin', 'land'].includes(el.dataset.st) ? 'land' : 'still';
   const cls = `coin-stage ${st}${(f.result || f.call) === 'TAILS' ? ' tails' : ''}`;
   el.dataset.st = st;
   if (el.className !== cls) el.className = cls;
@@ -427,9 +429,13 @@ function flipCard(el, f) {
   const nm = n => n === S.me?.name ? 'You' : esc(n), mine = f.from === S.me?.name;
   let q, sub, btn;
   if (f.status === 'OPEN') {
-    q = mine ? `Your flip for ${bucks(f)}` : `${esc(f.from)} wants to flip for ${bucks(f)}`;
-    sub = mine ? `You have ${side(f.call)} · waiting for someone` : `They have ${side(f.call)} · you'd get ${otherSide(f.call)}`;
-    btn = mine ? `<button class="tbtn flip-btn ghost" data-flipcancel="${f.id}">Cancel request</button>` : `<button class="tbtn flip-btn" data-fliptake="${f.id}">Take ${otherSide(f.call)} for ${bucks(f)}</button>`;
+    q = mine ? `Your flip for ${bucks(f)}` : `${esc(f.from)} wants to flip ${f.ask ? (askedMe(f) ? 'you' : esc(f.ask)) + ' ' : ''}for ${bucks(f)}`;
+    sub = mine ? `You have ${side(f.call)} · waiting for ${esc(f.ask || 'someone')}` : f.ask && !askedMe(f) ? `${esc(f.from)}: ${side(f.call)} · ${esc(f.ask)}: ${otherSide(f.call)}` : `They have ${side(f.call)} · you'd get ${otherSide(f.call)}`;
+    btn = mine ? `<button class="tbtn flip-btn ghost" data-flipcancel="${f.id}">Cancel request</button>` : f.ask && !askedMe(f) ? `<span class="pill">Waiting for ${esc(f.ask)}</span>`
+      : `${f.ask ? `<button class="tbtn flip-btn ghost" data-flipno="${f.id}">Decline</button>` : ''}<button class="tbtn flip-btn" data-fliptake="${f.id}">Take ${otherSide(f.call)} for ${bucks(f)}</button>`;
+  } else if (f.status === 'DECLINED') {
+    q = `${esc(f.ask)} passed on your flip`; sub = `${bucks(f)} · you had ${side(f.call)}`;
+    btn = `<button class="tbtn flip-btn ghost" data-flipcancel="${f.id}">Dismiss</button>`;
   } else if (landed(f)) {
     const w = flipWinner(f);
     q = `${nm(w)} won ${bucks(f)} off ${w === f.from ? nm(f.to).replace('You', 'you') : nm(f.from).replace('You', 'you')}`;
@@ -452,16 +458,17 @@ function renderFlips() {
   if (!box.firstElementChild) box.innerHTML = `<section class="series flips"><div class="series-h"><div><h2>Coin flips</h2><div class="when">Up to $50 a side · counts in P&amp;L, not equal-weighted</div></div></div>
     <form class="srow flip-card" id="flip-form" autocomplete="off"><div><div class="q">Flip a coin</div><div class="sub">Winner takes the other's stake</div></div>
       <div class="fc-mid"><div class="coin-stage still">${COIN}</div><div class="fc-ctl"><div class="fc-seg"><button type="button" data-fcall="HEADS">Heads</button><button type="button" data-fcall="TAILS">Tails</button></div>
+        <span class="pick-wrap"><input id="fl-to" placeholder="Anyone, or a name" autocomplete="off" aria-label="Who to ask (blank: anyone)"><div class="pick-list" hidden></div></span>
         <div class="fc-stake"><span>$</span><input id="fl-stake" type="number" inputmode="numeric" min="1" max="50" step="1" required aria-label="Stake in dollars">${[5, 20, 50].map(n => `<button type="button" data-fstake="${n}">${n}</button>`).join('')}</div></div></div>
-      <div class="srow-btns"><button class="tbtn flip-btn" id="fl-go"></button></div></form></section>`, $('#fl-stake').value = F.stake;
+      <div class="srow-btns"><button class="tbtn flip-btn" id="fl-go"></button></div></form></section>`, $('#fl-stake').value = F.stake, $('#fl-to').value = F.to;
   const out = S.me && S.flips.some(f => f.status === 'OPEN' && f.from === S.me.name), go = $('#fl-go');
   $('#flip-form .coin-stage').classList.toggle('tails', F.call === 'TAILS');
   document.querySelectorAll('[data-fcall]').forEach(b => b.classList.toggle('on', b.dataset.fcall === F.call));
   go.disabled = !!out;
-  go.textContent = !S.me ? 'Log in to flip' : out ? 'Waiting for someone to take yours' : `Request ${side(F.call)}${+F.stake ? ` for $${+F.stake}` : ''}`;
+  go.textContent = !S.me ? 'Log in to flip' : out ? 'You have a request out' : `${F.to.trim() ? 'Ask for' : 'Request'} ${side(F.call)}${+F.stake ? ` for $${+F.stake}` : ''}`;
   // Everything live, plus the latest results (more of them in the Coin flips tab).
   const done = S.flips.filter(f => f.status === 'DONE').sort((a, b) => new Date(b.lands) - new Date(a.lands)).slice(0, S.cat === 'flips' ? 20 : 3);
-  const fs = S.flips.filter(f => f.status !== 'DONE' || done.includes(f));
+  const fs = S.flips.filter(f => f.status === 'DECLINED' ? inFlip(f) : f.status !== 'DONE' || done.includes(f));
   const grid = $('.flips', box), keep = new Set(fs.map(f => 'fl-' + f.id));
   grid.querySelectorAll('[id^="fl-"].flip-card').forEach(el => { if (!keep.has(el.id)) el.remove(); });
   let at = $('#flip-form').nextElementSibling;
@@ -475,22 +482,28 @@ function renderFlips() {
     flipCard(el, f);
   }
 }
-// Your own flip plays big in the middle of the screen, wherever you are on the site.
-document.body.insertAdjacentHTML('beforeend', `<dialog id="dlg-flip" class="dlg"><h2 id="flip-t"></h2><div class="muted" id="flip-s"></div><div class="coin-stage big" id="flip-coin">${COIN}</div><div id="flip-conf"></div>
-  <button type="button" class="btn btn-dark" data-close>Close</button></dialog>`);
+// Your own flip plays big in the middle of the screen, wherever you are on the
+// site. A flip someone asks you for by name pops up there too, to take or decline.
+document.body.insertAdjacentHTML('beforeend', `<dialog id="dlg-flip" class="dlg" tabindex="-1"><h2 id="flip-t"></h2><div class="muted" id="flip-s"></div><div class="coin-stage big" id="flip-coin">${COIN}</div><div id="flip-conf"></div>
+  <div id="flip-b"></div></dialog>`);
 function renderFlipPop() {
   const d = $('#dlg-flip');
   let f = d.open && S.flips.find(x => x.id === +d.dataset.id);
-  if (d.open && (!f || !inFlip(f))) return d.close();
+  if (d.open && (!f || !inFlip(f) && !askedMe(f))) return d.close();
   if (!f) {
-    f = S.flips.find(x => x.status === 'FLIPPING' && inFlip(x) && !S.flipHid?.[x.id]);
+    const fs = S.flips.filter(x => !S.flipHid?.[x.id + x.status]);
+    f = fs.find(x => x.status === 'FLIPPING' && inFlip(x)) || fs.find(askedMe);
     if (!f || pressing || document.querySelector('dialog[open]')) return;
-    (S.flipHid || (S.flipHid = {}))[f.id] = true; // pops up once: closing it early leaves a toast with the result
     d.dataset.id = f.id; $('#flip-coin').dataset.st = ''; $('#flip-conf').innerHTML = '';
-    d.showModal();
+    S.flipPopAt = Date.now();
+    d.showModal(); d.focus(); // not on a button: a stray Enter would take it
   }
-  const mine = f.from === S.me.name, show = landed(f), won = show && flipWinner(f) === S.me.name;
-  setHTML($('#flip-t'), show ? `<span class="${won ? 'pos' : 'neg'}">${flipMsg(f)}</span>` : `Flipping for ${bucks(f)}`);
+  // Each stage pops up once: closing it early leaves a toast with the result.
+  (S.flipHid || (S.flipHid = {}))[f.id + f.status] = true;
+  const ask = askedMe(f), mine = f.from === S.me.name, show = landed(f), won = show && flipWinner(f) === S.me.name;
+  setHTML($('#flip-t'), show ? `<span class="${won ? 'pos' : 'neg'}">${flipMsg(f)}</span>` : ask ? `${esc(f.from)} wants to flip you for ${bucks(f)}` : `Flipping for ${bucks(f)}`);
+  setHTML($('#flip-b'), ask ? `<button type="button" class="btn" data-close>Later</button> <button type="button" class="btn" data-flipno="${f.id}">Decline</button> <button type="button" class="btn btn-dark" data-fliptake="${f.id}">Take ${otherSide(f.call)}</button>`
+    : `<button type="button" class="btn btn-dark" data-close>Close</button>`);
   setHTML($('#flip-s'), show ? `It landed ${side(f.result)}` : `You: <b>${mine ? side(f.call) : otherSide(f.call)}</b> · ${esc(mine ? f.to : f.from)}: <b>${mine ? otherSide(f.call) : side(f.call)}</b>`);
   setCoin($('#flip-coin'), f); $('#flip-coin').classList.add('big');
   if (won && !$('#flip-conf').firstChild) $('#flip-conf').innerHTML = Array.from({ length: 28 }, (_, i) => { const a = Math.random() * 2 * Math.PI, r = 70 + Math.random() * 110;
@@ -1487,7 +1500,7 @@ function openPropose() {
 }
 
 // Trader name search (a datalist doesn't show on most phone browsers).
-const pickNames = { 'q-to': () => S.lb.filter(r => !r.anon && r.id !== S.me?.id).map(r => r.name), 'n-to': () => S.lb.map(r => r.name) };
+const pickNames = { 'fl-to': () => S.me ? S.lb.filter(r => !r.anon && r.id !== S.me.id).map(r => r.name) : [], 'q-to': () => S.lb.filter(r => !r.anon && r.id !== S.me?.id).map(r => r.name), 'n-to': () => S.lb.map(r => r.name) };
 function showPick(inp) {
   const box = inp.nextElementSibling, q = inp.value.trim().toLowerCase();
   const hits = pickNames[inp.id]().filter(n => n.toLowerCase().includes(q) && n.toLowerCase() !== q).slice(0, 8);
@@ -1505,7 +1518,7 @@ document.addEventListener('keydown', e => {
 });
 document.addEventListener('click', async e => {
   const pn = e.target.closest('[data-pickname]');
-  if (pn) { const inp = pn.parentElement.previousElementSibling; inp.value = pn.dataset.pickname; pn.parentElement.hidden = true; return; }
+  if (pn) { const inp = pn.parentElement.previousElementSibling; inp.value = pn.dataset.pickname; pn.parentElement.hidden = true; if (inp.id === 'fl-to') { S.flipForm.to = inp.value; renderFlips(); } return; }
   if (!e.target.closest('.pick-wrap')) document.querySelectorAll('.pick-list').forEach(b => b.hidden = true);
   if (S.rpick && !e.target.closest('.react-pick, [data-rpick]')) { S.rpick = null; if ($('#mk-chat')) renderChat(); }
   if (e.target.matches('[data-anon]')) {
@@ -1535,8 +1548,9 @@ document.addEventListener('click', async e => {
   }
   if (ds.fcall) { S.flipForm.call = ds.fcall; return renderFlips(); }
   if (ds.fstake) { S.flipForm.stake = $('#fl-stake').value = ds.fstake; return renderFlips(); }
-  if (ds.fliptake) { t.disabled = true; await act('flip.take', { flipId: +ds.fliptake }); t.disabled = false; return; }
-  if (ds.flipcancel) return act('flip.cancel', { flipId: +ds.flipcancel }, 'Cancelled');
+  if (ds.fliptake) { if (t.closest('#dlg-flip') && Date.now() - S.flipPopAt < 700) return; t.disabled = true; await act('flip.take', { flipId: +ds.fliptake }); t.disabled = false; return; }
+  if (ds.flipno) return act('flip.decline', { flipId: +ds.flipno }, 'Declined');
+  if (ds.flipcancel) return act('flip.cancel', { flipId: +ds.flipcancel }, t.textContent === 'Dismiss' ? '' : 'Cancelled');
   if (ds.rfqmode) { S.rfqMode = ds.rfqmode; return render(); }
   if ('pushon' in ds) return enablePush(true);
   if (ds.rfqmk) { S.rfqMid = +ds.rfqmk; location.hash = '#/rfq'; return; }
@@ -1650,6 +1664,7 @@ document.addEventListener('input', e => {
   const T = S.ticket, id = e.target.id;
   if (id === 'search') { S.q = e.target.value; if (route().page !== 'home') location.hash = '#/'; return render(); }
   if (id === 'login-name') syncLogin();
+  if (id === 'fl-to') { S.flipForm.to = e.target.value; return renderFlips(); }
   if (id === 'fl-stake') { S.flipForm.stake = e.target.value; return renderFlips(); }
   if (id === 'p-kind' || id === 'p-mult' || id === 'p-tick') syncPropose();
   if (id === 'q-mk' || id === 'q-kind') syncRFQForm(id === 'q-mk');
@@ -1660,7 +1675,13 @@ document.addEventListener('input', e => {
 document.addEventListener('change', e => { if (['t-exp', 't-ao', 'p-kind', 'q-mk', 'q-kind'].includes(e.target.id)) e.target.dispatchEvent(new Event('input', { bubbles: true })); });
 document.addEventListener('submit', async e => {
   const id = e.target.id;
-  if (id === 'flip-form') { e.preventDefault(); return act('flip', { value: +S.flipForm.stake, call: S.flipForm.call }, 'Flip requested'); }
+  if (id === 'flip-form') {
+    e.preventDefault();
+    if (!S.me) return openLogin();
+    const F = S.flipForm, name = F.to.trim().toLowerCase(), whom = S.lb.find(r => !r.anon && r.name === name && r.id !== S.me.id);
+    if (name && !whom) return toast(`No trader called ${name}.`, true);
+    return act('flip', { value: +F.stake, call: F.call, opponent: whom?.id || 0 }, whom ? `Asked ${whom.name}` : 'Flip requested');
+  }
   if (id === 'ticket-form') { e.preventDefault(); return submitTicket(); }
   if (e.target.dataset.dform) {
     e.preventDefault();

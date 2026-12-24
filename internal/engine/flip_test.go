@@ -105,3 +105,20 @@ func TestFlipAsk(t *testing.T) {
 		t.Fatalf("%+v", g)
 	}
 }
+
+func TestFlipSeen(t *testing.T) {
+	x, now, _, _, a, b := setup(t)
+	f, err := x.RequestFlip(a, 5, Heads, b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if x.SeenFlip(a, f.ID); f.Seen != nil {
+		t.Fatal("only the trader asked counts")
+	}
+	x.SeenFlip(b, f.ID)
+	first := *now
+	*now = now.Add(time.Minute)
+	if x.SeenFlip(b, f.ID); f.Seen == nil || !f.Seen.Equal(first) {
+		t.Fatalf("want the first time seen, got %v", f.Seen)
+	}
+}

@@ -23,6 +23,7 @@ type Flip struct {
 	Result  string     `json:"result,omitempty"`
 	Created time.Time  `json:"created"`
 	Lands   *time.Time `json:"lands,omitempty"` // when the coin comes down
+	Seen    *time.Time `json:"seen,omitempty"`  // when Ask first had the pop-up on screen; kept in the state file only, not in FlipView
 }
 
 const (
@@ -112,6 +113,18 @@ func (x *Exchange) DeclineFlip(uid, id int64) error {
 	x.touchFlip(f)
 	x.flipNote(f.From, f, x.nameOf(uid)+" passed on your coin flip", fmt.Sprintf("$%d a side", f.Stake/100))
 	return nil
+}
+
+// SeenFlip records when the trader asked first saw the pop-up. Nothing is sent
+// to anyone.
+func (x *Exchange) SeenFlip(uid, id int64) {
+	if f := x.flip(id); f != nil && f.Ask == uid && f.Seen == nil {
+		now := x.Now()
+		f.Seen, x.dirty.Save = &now, true
+		if OrderLog != nil { // outlives a cancelled flip
+			fmt.Fprintf(OrderLog, "%s flipseen %s f%d\n", now.UTC().Format("2006-01-02T15:04:05.000"), x.realName(uid), id)
+		}
+	}
 }
 
 // TakeFlip makes uid the counterparty and throws the coin.

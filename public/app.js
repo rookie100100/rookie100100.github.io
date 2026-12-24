@@ -500,6 +500,7 @@ function renderFlipPop() {
   }
   // Each stage pops up once: closing it early leaves a toast with the result.
   (S.flipHid || (S.flipHid = {}))[f.id + f.status] = true;
+  if (askedMe(f) && !document.hidden && S.flipSeen !== f.id) { S.flipSeen = f.id; cmd('flip.seen', { flipId: f.id }).catch(() => { S.flipSeen = 0; }); }
   const ask = askedMe(f), mine = f.from === S.me.name, show = landed(f), won = show && flipWinner(f) === S.me.name;
   setHTML($('#flip-t'), show ? `<span class="${won ? 'pos' : 'neg'}">${flipMsg(f)}</span>` : ask ? `${esc(f.from)} wants to flip you for ${bucks(f)}` : `Flipping for ${bucks(f)}`);
   setHTML($('#flip-b'), ask ? `<button type="button" class="btn" data-close>Later</button> <button type="button" class="btn" data-flipno="${f.id}">Decline</button> <button type="button" class="btn btn-dark" data-fliptake="${f.id}">Take ${otherSide(f.call)}</button>`
@@ -509,6 +510,7 @@ function renderFlipPop() {
   if (won && !$('#flip-conf').firstChild) $('#flip-conf').innerHTML = Array.from({ length: 28 }, (_, i) => { const a = Math.random() * 2 * Math.PI, r = 70 + Math.random() * 110;
     return `<i style="--x:${(Math.cos(a) * r).toFixed()}px;--y:${(Math.sin(a) * r).toFixed()}px;--t:${(Math.random() * 720 - 360).toFixed()}deg;background:${['#f5b301', '#04af52', '#2e5cff', '#df0c10'][i % 4]}"></i>`; }).join('');
 }
+document.addEventListener('visibilitychange', () => { if (!document.hidden && $('#dlg-flip').open) renderFlipPop(); });
 // Portfolio: your finished flips.
 function flipPanel() {
   const fs = S.me.flips || [];

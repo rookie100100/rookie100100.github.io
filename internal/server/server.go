@@ -725,6 +725,8 @@ func (s *Server) cmd(w http.ResponseWriter, r *http.Request) {
 		}
 	case "flip.take":
 		err = x.TakeFlip(u.ID, c.FlipID)
+	case "flip.seen":
+		x.SeenFlip(u.ID, c.FlipID)
 	case "flip.decline":
 		err = x.DeclineFlip(u.ID, c.FlipID)
 	case "flip.cancel":

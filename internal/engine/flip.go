@@ -16,8 +16,9 @@ type Flip struct {
 	ID      int64      `json:"id"`
 	From    int64      `json:"from"`
 	To      int64      `json:"to,omitempty"`
-	Call    string     `json:"call"`  // From's side
-	Stake   int64      `json:"stake"` // cents each
+	Ask     int64      `json:"ask,omitempty"` // only this trader may take it (0: anyone)
+	Call    string     `json:"call"`          // From's side
+	Stake   int64      `json:"stake"`         // cents each
 	Status  string     `json:"status"`
 	Result  string     `json:"result,omitempty"`
 	Created time.Time  `json:"created"`
@@ -30,6 +31,7 @@ const (
 	FlipOpen     = "OPEN"     // waiting for a counterparty
 	FlipFlipping = "FLIPPING" // taken; the coin is in the air
 	FlipDone     = "DONE"
+	FlipDeclined = "DECLINED"              // the trader asked said no; kept until From dismisses it or asks again
 	MaxFlip      = 50                      // dollars a side, per flip
 	FlipTime     = 2500 * time.Millisecond // in the air; the result isn't drawn until it lands
 	flipFeed     = 20                      // finished flips sent to everyone
@@ -47,8 +49,10 @@ func (x *Exchange) flip(id int64) *Flip {
 func (x *Exchange) touchFlip(f *Flip) {
 	x.dirty.Flips, x.dirty.Save = true, true
 	x.touchUser(f.From)
-	if f.To != 0 {
-		x.touchUser(f.To)
+	for _, uid := range []int64{f.To, f.Ask} {
+		if uid != 0 {
+			x.touchUser(uid)
+		}
 	}
 }
 
@@ -61,8 +65,9 @@ func (x *Exchange) canFlip(uid int64) error {
 	return nil
 }
 
-// RequestFlip offers a flip for dollars a side to whoever takes it first.
-func (x *Exchange) RequestFlip(uid, dollars int64, call string) (*Flip, error) {
+// RequestFlip offers a flip for dollars a side to the trader ask, or with ask 0
+// to whoever takes it first.
+func (x *Exchange) RequestFlip(uid, dollars int64, call string, ask int64) (*Flip, error) {
 	if err := x.canFlip(uid); err != nil {
 		return nil, err
 	}
@@ -72,15 +77,41 @@ func (x *Exchange) RequestFlip(uid, dollars int64, call string) (*Flip, error) {
 	if call != Heads && call != Tails {
 		return nil, errors.New("Pick heads or tails.")
 	}
+	if ask == uid {
+		return nil, errors.New("You can't flip against yourself.")
+	}
+	if u := x.users[ask]; ask != 0 && (u == nil || u.Admin || u.Alias != "") {
+		return nil, errors.New("Pick a trader to ask, or leave it open to anyone.")
+	}
 	for _, f := range x.st.Flips {
 		if f.From == uid && f.Status == FlipOpen {
 			return nil, errors.New("You already have a flip waiting; cancel it first.")
 		}
 	}
-	f := &Flip{ID: x.id(), From: uid, Call: call, Stake: dollars * 100, Status: FlipOpen, Created: x.Now()}
+	x.st.Flips = slices.DeleteFunc(x.st.Flips, func(f *Flip) bool { return f.From == uid && f.Status == FlipDeclined })
+	f := &Flip{ID: x.id(), From: uid, Ask: ask, Call: call, Stake: dollars * 100, Status: FlipOpen, Created: x.Now()}
 	x.st.Flips = append(x.st.Flips, f)
 	x.touchFlip(f)
+	if ask != 0 {
+		x.flipNote(ask, f, fmt.Sprintf("🪙 %s wants to flip you for $%d", x.nameOf(uid), dollars), "Take it or decline on PEX")
+	}
 	return f, nil
+}
+
+func (x *Exchange) flipNote(uid int64, f *Flip, title, body string) {
+	x.dirty.Notes = append(x.dirty.Notes, Note{uid, title, body, fmt.Sprint("flip", f.ID), "#/"})
+}
+
+// DeclineFlip turns down a flip uid was asked for by name.
+func (x *Exchange) DeclineFlip(uid, id int64) error {
+	f := x.flip(id)
+	if f == nil || f.Ask != uid || f.Status != FlipOpen {
+		return errors.New("That flip is gone.")
+	}
+	f.Status = FlipDeclined
+	x.touchFlip(f)
+	x.flipNote(f.From, f, x.nameOf(uid)+" passed on your coin flip", fmt.Sprintf("$%d a side", f.Stake/100))
+	return nil
 }
 
 // TakeFlip makes uid the counterparty and throws the coin.
@@ -96,6 +127,8 @@ func (x *Exchange) TakeFlip(uid, id int64) error {
 		return errors.New("Someone else got there first.")
 	case f.From == uid:
 		return errors.New("You can't take your own flip.")
+	case f.Ask != 0 && f.Ask != uid:
+		return errors.New("That flip is for someone else.")
 	}
 	lands := x.Now().Add(FlipTime)
 	f.To, f.Status, f.Lands = uid, FlipFlipping, &lands
@@ -103,13 +136,13 @@ func (x *Exchange) TakeFlip(uid, id int64) error {
 	return nil
 }
 
-// CancelFlip withdraws a request nobody has taken.
+// CancelFlip withdraws a request nobody has taken, or dismisses a declined one.
 func (x *Exchange) CancelFlip(uid, id int64) error {
 	f := x.flip(id)
 	if f == nil || f.From != uid {
 		return errors.New("Unknown flip.")
 	}
-	if f.Status != FlipOpen {
+	if f.Status != FlipOpen && f.Status != FlipDeclined {
 		return errors.New("Too late: it's been taken.")
 	}
 	x.st.Flips = slices.DeleteFunc(x.st.Flips, func(g *Flip) bool { return g == f })
@@ -135,8 +168,7 @@ func (x *Exchange) landFlips() bool {
 		if f.pnl(f.From) < 0 {
 			verb = "lost"
 		}
-		x.dirty.Notes = append(x.dirty.Notes, Note{f.From, fmt.Sprintf("🪙 You %s $%d", verb, f.Stake/100),
-			"Coin flip against " + x.nameOf(f.To), fmt.Sprint("flip", f.ID), "#/"})
+		x.flipNote(f.From, f, fmt.Sprintf("🪙 You %s $%d", verb, f.Stake/100), "Coin flip against "+x.nameOf(f.To))
 	}
 	return changed
 }
@@ -157,6 +189,7 @@ type FlipView struct {
 	ID      int64      `json:"id"`
 	From    string     `json:"from"`
 	To      string     `json:"to,omitempty"`
+	Ask     string     `json:"ask,omitempty"`
 	Call    string     `json:"call"`
 	Stake   int64      `json:"stake"`
 	Status  string     `json:"status"`
@@ -166,9 +199,12 @@ type FlipView struct {
 }
 
 func (x *Exchange) flipView(f *Flip) FlipView {
-	v := FlipView{f.ID, x.nameOf(f.From), "", f.Call, f.Stake, f.Status, f.Result, f.Created, f.Lands}
+	v := FlipView{f.ID, x.nameOf(f.From), "", "", f.Call, f.Stake, f.Status, f.Result, f.Created, f.Lands}
 	if f.To != 0 {
 		v.To = x.nameOf(f.To)
+	}
+	if f.Ask != 0 {
+		v.Ask = x.nameOf(f.Ask)
 	}
 	return v
 }

@@ -8,18 +8,18 @@ import (
 func TestFlip(t *testing.T) {
 	x, now, _, admin, a, b := setup(t)
 	for _, d := range []int64{0, -5, MaxFlip + 1} {
-		if _, err := x.RequestFlip(a, d, Heads); err == nil {
+		if _, err := x.RequestFlip(a, d, Heads, 0); err == nil {
 			t.Fatalf("$%d stake should be refused", d)
 		}
 	}
-	if _, err := x.RequestFlip(admin, 5, Heads); err == nil {
+	if _, err := x.RequestFlip(admin, 5, Heads, 0); err == nil {
 		t.Fatal("admins can't flip")
 	}
-	f, err := x.RequestFlip(a, MaxFlip, Heads)
+	f, err := x.RequestFlip(a, MaxFlip, Heads, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := x.RequestFlip(a, 5, Heads); err == nil {
+	if _, err := x.RequestFlip(a, 5, Heads, 0); err == nil {
 		t.Fatal("one open request each")
 	}
 	if x.TakeFlip(a, f.ID) == nil {
@@ -49,7 +49,7 @@ func TestFlip(t *testing.T) {
 	// Both sides come up.
 	seen := map[string]bool{}
 	for range 60 {
-		g, err := x.RequestFlip(a, 1, Tails)
+		g, err := x.RequestFlip(a, 1, Tails, 0)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -61,11 +61,47 @@ func TestFlip(t *testing.T) {
 	if len(seen) != 2 {
 		t.Fatalf("only saw %v", seen)
 	}
-	g, _ := x.RequestFlip(a, 1, Tails)
+	g, _ := x.RequestFlip(a, 1, Tails, 0)
 	if err := x.CancelFlip(a, g.ID); err != nil || x.flip(g.ID) != nil {
 		t.Fatal("cancel should drop it")
 	}
 	if n := len(x.FlipFeed()); n != flipFeed {
 		t.Fatalf("feed has %d", n)
+	}
+}
+
+func TestFlipAsk(t *testing.T) {
+	x, now, _, admin, a, b := setup(t)
+	carl, _, _ := x.Login("carl_c", "1234", "d")
+	for _, bad := range []int64{a, admin, 999} {
+		if _, err := x.RequestFlip(a, 5, Heads, bad); err == nil {
+			t.Fatalf("asking %d should be refused", bad)
+		}
+	}
+	x.Drain()
+	f, err := x.RequestFlip(a, 5, Heads, b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := x.Drain().Notes; len(n) != 1 || n[0].UserID != b {
+		t.Fatalf("bob should be notified: %+v", n)
+	}
+	if x.TakeFlip(carl.ID, f.ID) == nil || x.DeclineFlip(carl.ID, f.ID) == nil {
+		t.Fatal("only the trader asked can answer")
+	}
+	if err := x.DeclineFlip(b, f.ID); err != nil || f.Status != FlipDeclined || x.TakeFlip(b, f.ID) == nil {
+		t.Fatalf("decline: %v %+v", err, f)
+	}
+	g, err := x.RequestFlip(a, 5, Heads, b) // replaces the declined one
+	if err != nil || x.flip(f.ID) != nil {
+		t.Fatal("ask again", err)
+	}
+	if err := x.TakeFlip(b, g.ID); err != nil {
+		t.Fatal(err)
+	}
+	*now = now.Add(FlipTime)
+	x.Tick()
+	if g.Status != FlipDone || x.MeView(a).PnL == 0 {
+		t.Fatalf("%+v", g)
 	}
 }

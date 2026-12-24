@@ -620,7 +620,8 @@ type command struct {
 	Ask         int64             `json:"ask"`
 	Sub         engine.PushSub    `json:"sub"`
 	FlipID      int64             `json:"flipId"`
-	Call        string            `json:"call"` // flip: HEADS or TAILS
+	Call        string            `json:"call"`     // flip: HEADS or TAILS
+	Opponent    int64             `json:"opponent"` // flip: who to ask (0: anyone)
 }
 
 func (s *Server) cmd(w http.ResponseWriter, r *http.Request) {
@@ -719,11 +720,13 @@ func (s *Server) cmd(w http.ResponseWriter, r *http.Request) {
 		err = x.CancelRFQ(u.ID, c.RFQID)
 	case "flip": // value: dollars a side
 		var f *engine.Flip
-		if f, err = x.RequestFlip(u.ID, c.Value, c.Call); err == nil {
+		if f, err = x.RequestFlip(u.ID, c.Value, c.Call, c.Opponent); err == nil {
 			data = f.ID
 		}
 	case "flip.take":
 		err = x.TakeFlip(u.ID, c.FlipID)
+	case "flip.decline":
+		err = x.DeclineFlip(u.ID, c.FlipID)
 	case "flip.cancel":
 		err = x.CancelFlip(u.ID, c.FlipID)
 	case "anon":

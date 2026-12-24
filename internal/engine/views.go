@@ -386,13 +386,17 @@ func (x *Exchange) traderTrade(t *Trade, uid int64) TraderTrade {
 // EqualPot is what each market's winners share in the equal-weighted P&L, in cents.
 const EqualPot = 100_00
 
-// Leaderboard ranks everyone by equal-weighted P&L: each market's P&L is scaled
-// so its winners make EqualPot between them (and its losers lose it), so price
-// scale, multiplier and volume don't make one market count more than another.
+// Leaderboard ranks everyone by equal-weighted P&L: each settled market's P&L is
+// scaled so its winners make EqualPot between them (and its losers lose it), so
+// price scale, multiplier and volume don't make one market count more than
+// another. Open markets don't count: scaled up to a full pot, a thin new
+// market's bid/ask moves would swing the whole ranking.
 func (x *Exchange) Leaderboard() []LBRow {
 	pot := map[int64]float64{} // market -> its winners' total P&L
 	for k, p := range x.pos {
-		pot[k.mid] += max(x.PnL(p, x.markets[k.mid]), 0)
+		if m := x.markets[k.mid]; m.Settle != nil {
+			pot[k.mid] += max(x.PnL(p, m), 0)
+		}
 	}
 	equal := map[int64]float64{}
 	pnl, real := map[int64]float64{}, map[int64]float64{}
@@ -402,7 +406,7 @@ func (x *Exchange) Leaderboard() []LBRow {
 		m := x.markets[k.mid]
 		v := x.PnL(p, m)
 		pnl[k.uid] += v
-		if pot[k.mid] >= 0.01 { // nobody is up or down yet (or only by float noise)
+		if pot[k.mid] >= 0.01 { // settled, and somebody won (more than float noise)
 			equal[k.uid] += v / pot[k.mid] * EqualPot
 		}
 		if m.Settle != nil || m.Status == Rejected {

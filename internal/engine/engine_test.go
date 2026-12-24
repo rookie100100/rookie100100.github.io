@@ -442,7 +442,12 @@ func TestEqualWeighted(t *testing.T) {
 	}
 	order(t, x, a, big, Sell, 10_00, 5, false) // and loses a lot on one
 	order(t, x, b, big, Buy, 10_00, 5, false)
+	open, _ := x.Propose(a, MarketSpec{Question: "Still open?", Kind: Binary})
 	x.Action(big.ID, "settle", 900_00, nil)
+	order(t, x, b, open, Buy, 60, 1, false) // alice is down on an open market: not counted yet
+	order(t, x, a, open, Sell, 60, 1, false)
+	order(t, x, b, open, Buy, 80, 1, false)
+	order(t, x, a, open, Sell, 90, 1, false)
 	lb := x.Leaderboard()
 	if lb[0].ID != a || lb[0].PnL >= 0 || lb[0].Equal != EqualPot || lb[1].Equal != -EqualPot {
 		t.Fatalf("%+v", lb)

@@ -40,13 +40,14 @@ function left(ends) {
   const s = Math.max(0, Math.round((new Date(ends).getTime() - now()) / 1000));
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 }
-const tickTxt = m => `tick $${fp(m, m.tick)}`;
+const tickTxt = m => m.mult > 1 ? `tick ${fp(m, m.tick)}` : `tick $${fp(m, m.tick)}`;
+const multTxt = m => m.mult > 1 ? ` × $${m.mult}` : '';
 const kindDesc = m => m.kind === 'BINARY' ? 'Pays $1 if YES'
-  : m.kind === 'CALL' ? `Call, strike ${fp(m, m.strike)} · pays max(result − ${fp(m, m.strike)}, 0) · ${tickTxt(m)}`
-  : m.kind === 'PUT' ? `Put, strike ${fp(m, m.strike)} · pays max(${fp(m, m.strike)} − result, 0) · ${tickTxt(m)}`
-  : m.kind === 'STRADDLE' ? `Straddle, strike ${fp(m, m.strike)} · pays |result − ${fp(m, m.strike)}|${m.mult > 1 ? ` × $${m.mult} · tick ${fp(m, m.tick)}` : ` · ${tickTxt(m)}`}`
+  : m.kind === 'CALL' ? `Call, strike ${fp(m, m.strike)} · pays max(result − ${fp(m, m.strike)}, 0)${multTxt(m)} · ${tickTxt(m)}`
+  : m.kind === 'PUT' ? `Put, strike ${fp(m, m.strike)} · pays max(${fp(m, m.strike)} − result, 0)${multTxt(m)} · ${tickTxt(m)}`
+  : m.kind === 'STRADDLE' ? `Straddle, strike ${fp(m, m.strike)} · pays |result − ${fp(m, m.strike)}|${multTxt(m)} · ${tickTxt(m)}`
   : m.legs ? m.mult > 1 ? `Pays (${spreadName(m)}) × $${m.mult}, can be negative · tick ${fp(m, m.tick)}` : `Pays ${spreadName(m)}, can be negative · ${tickTxt(m)}`
-  : m.mult > 1 ? `Pays the result × $${m.mult} · tick ${fp(m, m.tick)}` : `Pays the result · ${tickTxt(m)}`;
+  : `Pays the result${multTxt(m)} · ${tickTxt(m)}`;
 const kindShort = m => m.word ? 'Word' : m.kind === 'BINARY' ? 'Yes/No' : m.kind === 'CALL' ? `Call ${fp(m, m.strike)}` : m.kind === 'PUT' ? `Put ${fp(m, m.strike)}` : m.kind === 'STRADDLE' ? `Straddle ${fp(m, m.strike)}` : 'Number';
 const isOpt = m => m.kind === 'CALL' || m.kind === 'PUT' || m.kind === 'STRADDLE';
 const pill = m => `<span class="pill ${m.status}">${STATUS[m.status]}${m.status === 'AUCTION' && m.auctionEnds ? ` · <span data-ends="${m.auctionEnds}">${left(m.auctionEnds)}</span>` : ''}</span>`;
@@ -93,7 +94,9 @@ async function post(url, body) {
 }
 async function cmd(op, body) {
   if (!S.me) { openLogin(); throw new Error('Log in first.'); }
-  return post('/api/cmd', { op, ...body });
+  // The multiplier our prices assume, so the server can refuse them if it has just changed.
+  const m = S.byId[body?.marketId || body?.rfq?.marketId];
+  return post('/api/cmd', { op, ...(m && { mult: m.mult || 1 }), ...body });
 }
 async function act(op, body, okMsg) {
   try { const d = await cmd(op, body); if (okMsg) toast(typeof okMsg === 'function' ? okMsg(d) : okMsg); return d; }
@@ -712,7 +715,7 @@ function renderCounter(m) {
   if (!c) return setHTML(el, '');
   const n = c.count, v = n * 100;
   const now = m === c ? '' : m.kind === 'BINARY' ? `So far: <b>${v > m.over ? 'YES' : 'NO'}</b>${v > m.over ? '' : ` · YES at ${m.over / 100 + 1}`}`
-    : m.kind === 'CALL' ? `Pays <b>${fp(m, Math.max(0, v - m.strike))}</b> so far` : m.kind === 'PUT' ? `Would pay <b>${fp(m, Math.max(0, m.strike - v))}</b> now` : '';
+    : m.kind === 'CALL' ? `Pays <b>${fp(m, Math.max(0, v * (m.mult || 1) - m.strike))}</b> so far` : m.kind === 'PUT' ? `Would pay <b>${fp(m, Math.max(0, m.strike - v * (m.mult || 1)))}</b> now` : '';
   const log = (c.countLog || []).map(h => `${who(h.name)} <span class="${h.delta > 0 ? 'pos' : 'neg'}">${h.delta > 0 ? '+1' : '−1'}</span> <span class="muted">${clock(h.time)}</span>`).join(' · ');
   setHTML(el, `<h3>Live count <span class="muted">· anyone can update</span></h3>
     <div class="counter"><button class="btn cbtn" data-count="-1" data-mid="${c.id}">−</button><div class="cnum">${n}</div><button class="btn btn-dark cbtn" data-count="1" data-mid="${c.id}">+</button>
@@ -754,6 +757,10 @@ function renderResolution(m) {
     h += `<div class="muted res-note">You can settle this now, without a vote. It's final: orders are cancelled and everyone is paid out.</div><div class="btns">${m.kind === 'BINARY'
       ? `<button class="btn btn-sm btn-green" data-settle="100">Settle YES</button><button class="btn btn-sm btn-red" data-settle="0">Settle NO</button>`
       : `<span class="inline"><input id="s-val" inputmode="${keypad(m)}" placeholder="${isOpt(m) ? 'result, e.g. 42' : 'value'}"><button class="btn btn-sm btn-dark" data-settle="">Settle now</button></span>`}</div>`;
+  }
+  if ((S.me?.settler || S.me?.admin) && unsettled && m.kind !== 'BINARY') {
+    h += `<div class="muted res-note">Multiplier: each 1 in the price is worth <b>$${m.mult || 1}</b> per share. Changing it rescales everyone's orders, trades and P&amp;L here.</div>
+      <div class="btns"><span class="inline"><input id="x-val" inputmode="numeric" placeholder="1–100"><button class="btn btn-sm btn-dark" data-setmult>Change multiplier</button></span></div>`;
   }
   const past = rs.filter(r => r !== live).reverse();
   if (past.length) h += `<details class="res-past"${live || canPropose ? '' : ' open'}><summary class="muted">Past proposals (${past.length})</summary>${past.map(r =>
@@ -1116,9 +1123,10 @@ function renderTrader(id) {
 // linked to it (over/under, call, put). Positions only, not open orders.
 function payoffAt(m, v) {
   if (m.kind === 'BINARY') return v > (m.over || 0) ? 100 : 0;
+  v *= m.mult || 1; // into this market's price units
   if (m.kind === 'CALL') return Math.max(v - m.strike, 0);
   if (m.kind === 'PUT') return Math.max(m.strike - v, 0);
-  if (m.kind === 'STRADDLE') return Math.abs(v * (m.mult || 1) - m.strike);
+  if (m.kind === 'STRADDLE') return Math.abs(v - m.strike);
   return v;
 }
 function payoffs() {
@@ -1136,7 +1144,7 @@ function payoffChart(b, ms, mine) {
   const by = Object.fromEntries(ms.map(m => [m.id, m])), unit = 100; // a count of n settles at n·100
   const pnl = n => mine.reduce((a, p) => a + p.cash + p.qty * payoffAt(by[p.marketId], n * unit), 0);
   const marks = ms.flatMap(m => [m.strike, m.kind === 'BINARY' ? m.over : 0].map(v => v / (m.mult || 1))).filter(Boolean).map(v => v / unit);
-  const nMax = Math.max(20, Math.ceil(Math.max(...marks, mark(b) / unit, 0) * 1.5 / 10) * 10);
+  const nMax = Math.max(20, Math.ceil(Math.max(...marks, mark(b) / per(b), 0) * 1.5 / 10) * 10);
   const ns = Array.from({ length: nMax + 1 }, (_, i) => i), vs = ns.map(pnl);
   let lo = Math.min(0, ...vs), hi = Math.max(0, ...vs);
   const pad = (hi - lo || 100) * 0.1; lo -= pad; hi += pad;
@@ -1152,7 +1160,7 @@ function payoffChart(b, ms, mine) {
     `<line x1="${P.l}" x2="${W - P.r}" y1="${y(v).toFixed(1)}" y2="${y(v).toFixed(1)}" stroke="${v === 0 ? '#c4c9d0' : '#eef0f3'}"/><text x="${W - P.r + 6}" y="${(y(v) + 4).toFixed(1)}" font-size="11" fill="#9aa3af">${fmt(v)}</text>`).join('');
   const step = nMax <= 40 ? 5 : Math.ceil(nMax / 200) * 10;
   const xt = ns.filter(n => n % step === 0).map(n => `<text x="${x(n).toFixed(1)}" y="${H - 5}" font-size="11" fill="#9aa3af" text-anchor="middle">${n}</text>`).join('');
-  const now = mark(b) / unit, nowL = b.bid != null || b.last != null
+  const now = mark(b) / per(b), nowL = b.bid != null || b.last != null
     ? `<line x1="${x(now).toFixed(1)}" x2="${x(now).toFixed(1)}" y1="${P.t}" y2="${H - P.b}" stroke="#9aa3af" stroke-dasharray="3 3"/><text x="${(x(now) + 4).toFixed(1)}" y="${P.t + 10}" font-size="11" fill="#6b7280">market ${num(now)}</text>` : '';
   const hits = ns.map((n, i) => `<rect x="${(x(n) - (W - P.l - P.r) / nMax / 2).toFixed(1)}" y="${P.t}" width="${((W - P.l - P.r) / nMax).toFixed(1)}" height="${H - P.t - P.b}" fill="transparent"><title>${n}: ${fmt(vs[i])}</title></rect>`).join('');
   const lead = esc(b.question.replace(/^Number of /i, '')).toLowerCase();
@@ -1326,7 +1334,9 @@ function syncPropose() {
   const k = $('#p-kind').value;
   $('#p-num').hidden = k === 'BINARY';
   $('#p-strike-row').hidden = k !== 'CALL' && k !== 'PUT';
-  $('#p-hint').textContent = HINT[k];
+  $('#p-mult').disabled = k === 'BINARY';
+  const mult = +$('#p-mult').value || 1, tick = +$('#p-tick').value;
+  $('#p-hint').textContent = HINT[k] + (k !== 'BINARY' && mult > 1 ? ` Then × $${mult}: each 1 in the price is worth $${mult} per share${tick > 0 ? `, so a ${num(tick)} tick is ${money(tick * mult * 100)}` : ''}.` : '');
 }
 function openPropose() {
   if (!S.me) return openLogin();
@@ -1392,7 +1402,7 @@ document.addEventListener('click', async e => {
   if (ds.rfqquote) {
     const q = rfqById(+ds.rfqquote), box = t.closest('.rfq-quote'), bid = parsePrice(q, box.querySelector('[data-rb]').value), ask = parsePrice(q, box.querySelector('[data-ra]').value);
     if (bid == null || ask == null) return toast('Enter a bid and an ask.', true);
-    return act('rfq.quote', { rfqId: q.id, bid, ask }, 'Quote sent');
+    return act('rfq.quote', { rfqId: q.id, marketId: q.marketId, mult: q.mult || 1, bid, ask }, 'Quote sent');
   }
   if ('rfqlater' in ds) { hideRFQPop(); $('#dlg-rfq').close(); return; }
   if (ds.rfqpass) return act('rfq.pass', { rfqId: +ds.rfqpass }, 'Passed');
@@ -1401,7 +1411,7 @@ document.addEventListener('click', async e => {
     if (t.closest('#dlg-rfq') && Date.now() - S.rfqPopAt < 700) return;
     const q = rfqById(+ds.rfqtrade), buy = ds.side === 'BUY';
     if (+ds.px !== (buy ? q.ask : q.bid)) return toast('The price just changed. Check it and try again.', true);
-    return act('rfq.trade', { rfqId: q.id, side: ds.side }, `${buy ? 'Bought' : 'Sold'} ${q.qty} @ ${fp(q, buy ? q.ask : q.bid)}`);
+    return act('rfq.trade', { rfqId: q.id, marketId: q.marketId, mult: q.mult || 1, side: ds.side }, `${buy ? 'Bought' : 'Sold'} ${q.qty} @ ${fp(q, buy ? q.ask : q.bid)}`);
   }
   if ('toticket' in ds) return $('#mk-ticket').scrollIntoView({ behavior: 'smooth', block: 'start' });
   if ('close' in ds) return t.closest('dialog').close();
@@ -1470,6 +1480,13 @@ document.addEventListener('click', async e => {
   }
   if (ds.tape) { S.tapeMine = ds.tape === 'mine'; return render(); }
   if (ds.notif) { askNotify(); enablePush(true); return render(); }
+  if ('setmult' in ds) {
+    const m = S.byId[route().id], v = +$('#x-val').value, was = m.mult || 1;
+    if (!Number.isInteger(v) || v < 1 || v > 100) return toast('Enter a whole number from 1 to 100.', true);
+    if (v === was) return toast(`It's already × $${v}.`, true);
+    if (!confirm(`Change "${m.question}" from × $${was} to × $${v}?\n\nPrices stay the same, but everyone's open orders, past trades and P&L here are rescaled.`)) return;
+    return act('mult', { marketId: m.id, mult: was, value: v }, `Multiplier is now × $${v}`);
+  }
   if (ds.count) { if (!S.me) return openLogin(); return act('count', { marketId: +ds.mid, value: +ds.count }); }
   if (ds.vote) return act('vote', { marketId: route().id, affirm: ds.vote === '1' });
   if (ds.cxprice) return act('cancelAll', { marketId: S.byId[route().id].id, side: ds.cxside, level: +ds.cxprice }, n => `Cancelled ${n}`);
@@ -1492,7 +1509,7 @@ document.addEventListener('input', e => {
   const T = S.ticket, id = e.target.id;
   if (id === 'search') { S.q = e.target.value; if (route().page !== 'home') location.hash = '#/'; return render(); }
   if (id === 'login-name') syncLogin();
-  if (id === 'p-kind') syncPropose();
+  if (id === 'p-kind' || id === 'p-mult' || id === 'p-tick') syncPropose();
   if (id === 'q-mk' || id === 'q-kind') syncRFQForm(id === 'q-mk');
   const map = { 't-theo': 'theo', 't-spread': 'spread', 't-price': 'price', 't-qty': 'qty', 't-exp': 'exp', 't-custom': 'custom' };
   if (map[id]) { T[map[id]] = e.target.value; updateTicket(S.byId[T.mid]); }
@@ -1576,8 +1593,8 @@ document.addEventListener('submit', async e => {
     e.preventDefault();
     const kind = $('#p-kind').value, c = v => Math.round(+v * 100);
     const spec = { question: $('#p-q').value, description: $('#p-d').value, seriesId: +$('#p-series').value, kind };
-    if (kind !== 'BINARY') spec.tick = c($('#p-tick').value);
-    if (kind === 'CALL' || kind === 'PUT') spec.strike = c($('#p-strike').value);
+    if (kind !== 'BINARY') { spec.mult = +$('#p-mult').value || 1; spec.tick = c($('#p-tick').value) * spec.mult; }
+    if (kind === 'CALL' || kind === 'PUT') spec.strike = c($('#p-strike').value) * spec.mult;
     try {
       const mid = await cmd('propose', { spec });
       $('#dlg-propose').close(); $('#form-propose').reset(); syncPropose();

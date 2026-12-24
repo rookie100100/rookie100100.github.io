@@ -44,10 +44,11 @@ const tickTxt = m => `tick $${fp(m, m.tick)}`;
 const kindDesc = m => m.kind === 'BINARY' ? 'Pays $1 if YES'
   : m.kind === 'CALL' ? `Call, strike ${fp(m, m.strike)} · pays max(result − ${fp(m, m.strike)}, 0) · ${tickTxt(m)}`
   : m.kind === 'PUT' ? `Put, strike ${fp(m, m.strike)} · pays max(${fp(m, m.strike)} − result, 0) · ${tickTxt(m)}`
+  : m.kind === 'STRADDLE' ? `Straddle, strike ${fp(m, m.strike)} · pays |result − ${fp(m, m.strike)}|${m.mult > 1 ? ` × $${m.mult} · tick ${fp(m, m.tick)}` : ` · ${tickTxt(m)}`}`
   : m.legs ? m.mult > 1 ? `Pays (${spreadName(m)}) × $${m.mult}, can be negative · tick ${fp(m, m.tick)}` : `Pays ${spreadName(m)}, can be negative · ${tickTxt(m)}`
   : m.mult > 1 ? `Pays the result × $${m.mult} · tick ${fp(m, m.tick)}` : `Pays the result · ${tickTxt(m)}`;
-const kindShort = m => m.word ? 'Word' : m.kind === 'BINARY' ? 'Yes/No' : m.kind === 'CALL' ? `Call ${fp(m, m.strike)}` : m.kind === 'PUT' ? `Put ${fp(m, m.strike)}` : 'Number';
-const isOpt = m => m.kind === 'CALL' || m.kind === 'PUT';
+const kindShort = m => m.word ? 'Word' : m.kind === 'BINARY' ? 'Yes/No' : m.kind === 'CALL' ? `Call ${fp(m, m.strike)}` : m.kind === 'PUT' ? `Put ${fp(m, m.strike)}` : m.kind === 'STRADDLE' ? `Straddle ${fp(m, m.strike)}` : 'Number';
+const isOpt = m => m.kind === 'CALL' || m.kind === 'PUT' || m.kind === 'STRADDLE';
 const pill = m => `<span class="pill ${m.status}">${STATUS[m.status]}${m.status === 'AUCTION' && m.auctionEnds ? ` · <span data-ends="${m.auctionEnds}">${left(m.auctionEnds)}</span>` : ''}</span>`;
 
 // The value a market "shows": settlement, auction indicative, mid, last.
@@ -1115,6 +1116,7 @@ function payoffAt(m, v) {
   if (m.kind === 'BINARY') return v > (m.over || 0) ? 100 : 0;
   if (m.kind === 'CALL') return Math.max(v - m.strike, 0);
   if (m.kind === 'PUT') return Math.max(m.strike - v, 0);
+  if (m.kind === 'STRADDLE') return Math.abs(v * (m.mult || 1) - m.strike);
   return v;
 }
 function payoffs() {
@@ -1131,7 +1133,7 @@ function payoffs() {
 function payoffChart(b, ms, mine) {
   const by = Object.fromEntries(ms.map(m => [m.id, m])), unit = 100; // a count of n settles at n·100
   const pnl = n => mine.reduce((a, p) => a + p.cash + p.qty * payoffAt(by[p.marketId], n * unit), 0);
-  const marks = ms.flatMap(m => [m.strike, m.kind === 'BINARY' ? m.over : 0]).filter(Boolean).map(v => v / unit);
+  const marks = ms.flatMap(m => [m.strike, m.kind === 'BINARY' ? m.over : 0].map(v => v / (m.mult || 1))).filter(Boolean).map(v => v / unit);
   const nMax = Math.max(20, Math.ceil(Math.max(...marks, mark(b) / unit, 0) * 1.5 / 10) * 10);
   const ns = Array.from({ length: nMax + 1 }, (_, i) => i), vs = ns.map(pnl);
   let lo = Math.min(0, ...vs), hi = Math.max(0, ...vs);
@@ -1146,7 +1148,7 @@ function payoffChart(b, ms, mine) {
   const fmt = v => (Math.round(v) > 0 ? "+" : "") + money(Math.round(v));
   const grid = [lo + pad, 0, hi - pad].filter((v, i, a) => a.findIndex(w => Math.abs(w - v) < (hi - lo) * 0.08) === i).map(v =>
     `<line x1="${P.l}" x2="${W - P.r}" y1="${y(v).toFixed(1)}" y2="${y(v).toFixed(1)}" stroke="${v === 0 ? '#c4c9d0' : '#eef0f3'}"/><text x="${W - P.r + 6}" y="${(y(v) + 4).toFixed(1)}" font-size="11" fill="#9aa3af">${fmt(v)}</text>`).join('');
-  const step = nMax <= 40 ? 5 : 10;
+  const step = nMax <= 40 ? 5 : Math.ceil(nMax / 200) * 10;
   const xt = ns.filter(n => n % step === 0).map(n => `<text x="${x(n).toFixed(1)}" y="${H - 5}" font-size="11" fill="#9aa3af" text-anchor="middle">${n}</text>`).join('');
   const now = mark(b) / unit, nowL = b.bid != null || b.last != null
     ? `<line x1="${x(now).toFixed(1)}" x2="${x(now).toFixed(1)}" y1="${P.t}" y2="${H - P.b}" stroke="#9aa3af" stroke-dasharray="3 3"/><text x="${(x(now) + 4).toFixed(1)}" y="${P.t + 10}" font-size="11" fill="#6b7280">market ${num(now)}</text>` : '';

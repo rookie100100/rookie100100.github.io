@@ -49,6 +49,8 @@ const (
 	Numeric Kind = "NUMERIC"
 	Call    Kind = "CALL" // pays max(result − strike, 0)
 	Put     Kind = "PUT"  // pays max(strike − result, 0)
+	// Straddle pays |result − strike|. Admin only; may have its own multiplier.
+	Straddle Kind = "STRADDLE"
 )
 
 const (
@@ -1068,7 +1070,11 @@ type MarketSpec struct {
 	Min         int64  `json:"min"`
 	Max         int64  `json:"max"`
 	Tick        int64  `json:"tick"`
-	Strike      int64  `json:"strike"` // CALL/PUT
+	Strike      int64  `json:"strike"` // options
+	// Straddles only: the multiplier (prices and strike are × this) and the
+	// NUMERIC market it settles from.
+	Mult int64 `json:"mult"`
+	Of   int64 `json:"of"`
 	// A NUMERIC market is bounded to Min..Max if Max > Min, else unbounded.
 	// Binary markets are always 0..100 and options are never bounded.
 }
@@ -1117,14 +1123,28 @@ func (x *Exchange) Propose(uid int64, sp MarketSpec) (*Market, error) {
 			return nil, errors.New("Options need a tick size, with the strike on the tick.")
 		}
 		sp.Min, sp.Max = 0, 0
+	case Straddle:
+		if !u.Admin {
+			return nil, errors.New("Only the admin can create straddles.")
+		}
+		if sp.Tick <= 0 || sp.Strike%sp.Tick != 0 || abs(sp.Strike) > MaxPrice || sp.Mult < 0 || sp.Mult > 100 {
+			return nil, errors.New("Straddles need a tick size, with the strike on the tick, and a multiplier up to 100.")
+		}
+		if b := x.markets[sp.Of]; b == nil || b.Kind != Numeric || b.Status == Settled || b.Status == Rejected {
+			return nil, errors.New("Pick a live number market for the straddle to settle from.")
+		}
+		sp.Min, sp.Max = 0, 0
 	default:
 		return nil, errors.New("Unknown market type.")
 	}
-	if sp.Kind != Call && sp.Kind != Put {
+	if sp.Kind != Call && sp.Kind != Put && sp.Kind != Straddle {
 		sp.Strike = 0
 	}
+	if sp.Kind != Straddle {
+		sp.Mult, sp.Of = 0, 0
+	}
 	m := &Market{ID: x.id(), SeriesID: sp.SeriesID, Question: q, Description: d, Kind: sp.Kind,
-		Min: sp.Min, Max: sp.Max, Tick: sp.Tick, Strike: sp.Strike, Status: Open, ProposerID: uid, Created: x.Now(),
+		Min: sp.Min, Max: sp.Max, Tick: sp.Tick, Strike: sp.Strike, Mult: sp.Mult, Of: sp.Of, Status: Open, ProposerID: uid, Created: x.Now(),
 		Bids: []*Order{}, Asks: []*Order{}}
 	x.st.Markets = append(x.st.Markets, m)
 	x.markets[m.ID] = m
@@ -1274,6 +1294,8 @@ func (x *Exchange) Action(mid int64, action string, value int64, ends *time.Time
 					if result > d.Over {
 						r = 100
 					}
+				} else { // into the linked market's price units
+					r = result * max(d.Mult, 1) / max(m.Mult, 1)
 				}
 				x.Action(d.ID, "settle", r, nil)
 			}
@@ -1322,6 +1344,8 @@ func payoff(m *Market, value int64) (int64, error) {
 		value = max(value-m.Strike, 0)
 	case Put:
 		value = max(m.Strike-value, 0)
+	case Straddle:
+		value = abs(value - m.Strike)
 	}
 	if m.Kind != Binary && abs(value) > MaxPrice {
 		return 0, errors.New("That settlement value is too large.")
@@ -1352,7 +1376,7 @@ func (x *Exchange) Counted(m *Market) bool {
 		return false
 	}
 	for _, d := range x.st.Markets {
-		if d.Of == m.ID {
+		if d.Of == m.ID && d.Kind != Straddle {
 			return true
 		}
 	}

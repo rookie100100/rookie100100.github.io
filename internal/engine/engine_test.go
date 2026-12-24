@@ -539,3 +539,33 @@ func TestSpreadNegative(t *testing.T) {
 		t.Fatal(s)
 	}
 }
+
+func TestStraddle(t *testing.T) {
+	x, _, _, _, a, _ := setup(t)
+	var admin int64
+	for id, u := range x.users {
+		if u.Admin {
+			admin = id
+		}
+	}
+	base, err := x.Propose(a, MarketSpec{Question: "A score", Kind: Numeric, Tick: 100})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sp := MarketSpec{Question: "Score straddle", Kind: Straddle, Tick: 1000, Strike: 350_000, Mult: 10, Of: base.ID}
+	if _, err := x.Propose(a, sp); err == nil {
+		t.Fatal("traders can't create straddles")
+	}
+	s, err := x.Propose(admin, sp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if x.Counted(base) {
+		t.Fatal("a straddle shouldn't give its market a counter")
+	}
+	for result, want := range map[int64]int64{340_00: 10_000, 372_00: 22_000, 350_00: 0} {
+		if err := x.Action(base.ID, "settle", result, nil); err != nil || s.Settle == nil || *s.Settle != want {
+			t.Fatalf("result %d: settle %v, want %d (%v)", result, s.Settle, want, err)
+		}
+	}
+}

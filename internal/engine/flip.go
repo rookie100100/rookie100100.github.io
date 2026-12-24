@@ -100,7 +100,7 @@ func (x *Exchange) RequestFlip(uid, dollars int64, call string, ask int64) (*Fli
 }
 
 func (x *Exchange) flipNote(uid int64, f *Flip, title, body string) {
-	x.dirty.Notes = append(x.dirty.Notes, Note{uid, title, body, fmt.Sprint("flip", f.ID), "#/"})
+	x.dirty.Notes = append(x.dirty.Notes, Note{uid, title, body, fmt.Sprint("flip", f.ID), "#/rfq"})
 }
 
 // DeclineFlip turns down a flip uid was asked for by name.

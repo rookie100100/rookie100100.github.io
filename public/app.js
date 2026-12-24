@@ -280,7 +280,7 @@ function render() {
     $('#notice-view').hidden = !nt.marketId; $('#notice-ok').textContent = nt.marketId || nt.news ? 'Dismiss' : 'Understood';
     $('#notice-text').textContent = nt.text; $('#notice-time').textContent = sydney(nt.time, { weekday: 'short', hour: 'numeric', minute: '2-digit' }); dn.showModal(); }
   maybeAskPush();
-  const nIn = (S.me?.rfqs || []).filter(q => q.to === S.me.id && q.status === 'OPEN').length;
+  const nIn = (S.me?.rfqs || []).filter(q => q.to === S.me.id && q.status === 'OPEN').length + S.flips.filter(askedMe).length;
   setHTML($('#rfq-badge'), nIn ? `<span class="badge">${nIn}</span>` : '');
   if (r.page === 'm') renderMarket(r.id);
   else if (r.page === 'portfolio') renderPortfolio();
@@ -362,19 +362,16 @@ function syncNewsForm() {
 }
 function renderHome() {
   const v = $('#view');
-  if (v._h !== 'home') v.innerHTML = `<div class="mock-bar"><b>Mock money today</b> — all $ amounts are mock (tick $1, mock). Nothing is paid out.</div><div id="home-news"></div><div id="home-post"></div><div id="home-login"></div><div class="tabs" id="tabs"></div><div id="flips"></div><div id="groups"></div>`, v._h = 'home';
+  if (v._h !== 'home') v.innerHTML = `<div class="mock-bar"><b>Mock money today</b> — all $ amounts are mock (tick $1, mock). Nothing is paid out.</div><div id="home-news"></div><div id="home-post"></div><div id="home-login"></div><div class="tabs" id="tabs"></div><div id="groups"></div>`, v._h = 'home';
   setHTML($('#home-news'), S.news?.length ? `<div class="news"><h3>📰 News</h3>${S.news.slice(0, 3).map(newsRow).join('')}${S.news.length > 3 ? `<details><summary class="muted">Older</summary>${S.news.slice(3).map(newsRow).join('')}</details>` : ''}</div>` : '');
   setHTML($('#home-post'), S.me?.reporter ? NEWS_FORM : ''); syncNewsForm();
   setHTML($('#home-login'), S.me ? '' : `<div class="login-bar">Log in with your name to trade and propose markets.<button class="btn btn-dark btn-sm" data-login>Log in</button></div>`);
   const count = f => S.markets.filter(m => m.status !== 'REJECTED' && !settledExotic(m) && f(m)).length;
   const tabs = [['all', 'All', count(m => m.status !== 'PROPOSED')],
-    ['flips', 'Coin flips', S.flips.filter(f => f.status === 'OPEN' || f.status === 'FLIPPING').length],
     ...S.series.map(s => [String(s.id), s.name, count(m => m.seriesId === s.id && m.status !== 'PROPOSED')]),
     ['other', 'Other', count(m => m.seriesId === 0 && m.status !== 'PROPOSED')],
     ['proposed', 'Proposed', count(m => m.status === 'PROPOSED')]];
   setHTML($('#tabs'), tabs.filter(([k, , c]) => k !== 'other' || c).map(([k, n, c]) => `<button class="tab ${S.cat === k ? 'on' : ''}" data-cat="${k}">${esc(n)}<span class="c">${c}</span></button>`).join(''));
-  renderFlips();
-  if (S.cat === 'flips' && !S.q.trim()) return setHTML($('#groups'), '');
   const list = visible();
   const groups = [...S.series, { id: 0, name: 'Other' }].map(s => ({ s, ms: list.filter(m => m.seriesId === s.id) })).filter(g => g.ms.length);
   const rank = g => Math.min(...g.ms.map(m => ORDER[m.status]));
@@ -384,7 +381,7 @@ function renderHome() {
 }
 
 // ---------------------------------------------------------------- coin flips
-// Open requests are cards on the home page; anyone can take the other side. The
+// Open requests are cards on the RFQ page, and nowhere else; anyone can take the other side. The
 // server draws the result when the coin lands, so nothing here knows it early.
 // Cards are kept and updated in place: rebuilding one would restart its animation.
 const LAND_MS = 1200; // matches the landing animation in style.css
@@ -414,8 +411,7 @@ function checkFlips() {
         if (mine && S.me && !(d.open && +d.dataset.id === f.id)) toast(`🪙 ${flipMsg(f)} (coin flip, ${side(f.result)})`);
         render();
       }, LAND_MS);
-    } else if (f.status === 'OPEN' && !was[f.id] && S.me && !inFlip(f) && !f.ask && route().page !== 'home') toast(`🪙 ${f.from} wants to flip a coin for ${bucks(f)}`);
-    else if (f.status === 'DECLINED' && was[f.id] === 'OPEN' && inFlip(f)) toast(`🪙 ${f.ask} passed on your flip`);
+    } else if (f.status === 'DECLINED' && was[f.id] === 'OPEN' && inFlip(f)) toast(`🪙 ${f.ask} passed on your flip`);
   }
 }
 // The coin wobbles on the caller's side while waiting, spins in the air, then lands on the result.
@@ -452,10 +448,9 @@ function flipCard(el, f) {
 }
 function renderFlips() {
   const box = $('#flips'), F = S.flipForm;
+  if (!box) return; // not on the RFQ page
   if (pressing) { held = true; return; }
-  box.hidden = !!S.q.trim() || !['all', 'flips'].includes(S.cat);
-  if (box.hidden) return;
-  if (!box.firstElementChild) box.innerHTML = `<section class="series flips"><div class="series-h"><div><h2>Coin flips</h2><div class="when">Up to $50 a side · counts in P&amp;L, not equal-weighted</div></div></div>
+  if (!box.firstElementChild) box.innerHTML = `<section class="series flips"><div class="series-h"><div><h2>Coin flips</h2><div class="when">Up to $50 a side · counts in your main P&amp;L, not equal-weighted</div></div></div>
     <form class="srow flip-card" id="flip-form" autocomplete="off"><div><div class="q">Flip a coin</div><div class="sub">Winner takes the other's stake</div></div>
       <div class="fc-mid"><div class="coin-stage still">${COIN}</div><div class="fc-ctl"><div class="fc-seg"><button type="button" data-fcall="HEADS">Heads</button><button type="button" data-fcall="TAILS">Tails</button></div>
         <span class="pick-wrap"><input id="fl-to" placeholder="Anyone, or a name" autocomplete="off" aria-label="Who to ask (blank: anyone)"><div class="pick-list" hidden></div></span>
@@ -466,8 +461,8 @@ function renderFlips() {
   document.querySelectorAll('[data-fcall]').forEach(b => b.classList.toggle('on', b.dataset.fcall === F.call));
   go.disabled = !!out;
   go.textContent = !S.me ? 'Log in to flip' : out ? 'You have a request out' : `${F.to.trim() ? 'Ask for' : 'Request'} ${side(F.call)}${+F.stake ? ` for $${+F.stake}` : ''}`;
-  // Everything live, plus the latest results (more of them in the Coin flips tab).
-  const done = S.flips.filter(f => f.status === 'DONE').sort((a, b) => new Date(b.lands) - new Date(a.lands)).slice(0, S.cat === 'flips' ? 20 : 3);
+  // Everything live, plus the latest results.
+  const done = S.flips.filter(f => f.status === 'DONE').sort((a, b) => new Date(b.lands) - new Date(a.lands)).slice(0, 3);
   const fs = S.flips.filter(f => f.status === 'DECLINED' ? inFlip(f) : f.status !== 'DONE' || done.includes(f));
   const grid = $('.flips', box), keep = new Set(fs.map(f => 'fl-' + f.id));
   grid.querySelectorAll('[id^="fl-"].flip-card').forEach(el => { if (!keep.has(el.id)) el.remove(); });
@@ -1003,7 +998,7 @@ function renderRFQ() {
         <label>Message <span class="muted">(optional)</span><input id="q-msg" maxlength="200" placeholder="e.g. need a price before the lecture"></label>
         <button class="btn btn-dark" type="submit" id="q-send">Send request</button></form></div>
       <div class="panel"><h3>Incoming</h3><div id="rfq-in"></div></div>
-      <div class="panel"><h3>Sent</h3><div id="rfq-out"></div></div>`;
+      <div class="panel"><h3>Sent</h3><div id="rfq-out"></div></div><div id="flips"></div>`;
     syncRFQForm(true);
   }
   setHTML($('#push-bar'), pushBar());
@@ -1021,6 +1016,7 @@ function renderRFQ() {
   const qs = S.me.rfqs || [];
   keepInputs('#rfq-in', () => setHTML($('#rfq-in'), rfqList(qs.filter(q => q.to === S.me.id), true)));
   keepInputs('#rfq-out', () => setHTML($('#rfq-out'), rfqList(qs.filter(q => q.from === S.me.id), false)));
+  renderFlips();
 }
 function syncRFQForm(reset) {
   const m = S.byId[+$('#q-mk').value], kind = m ? m.kind : $('#q-kind').value, u = kind === 'BINARY' ? ' (¢)' : '';

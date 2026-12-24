@@ -314,11 +314,12 @@ function valText(m) {
 }
 // The live counter a market settles from (its own, or its base count market's).
 const counterOf = m => { const c = m.counted ? m : S.byId[m.of]; return c?.counted && !['SETTLED', 'REJECTED'].includes(c.status) ? c : null; };
+// Sell is always left of Buy, like bid / ask, on every screen.
 function srow(m) {
   const cnt = counterOf(m);
   const sub = [cnt ? `<span class="live-count">● ${cnt.count} so far</span>` : '', kindOrFair(m), `${kfmt(m.volume)} traded`, m.proposer ? 'by ' + esc(m.proposer) : ''].filter(Boolean).join(' · ');
   const btns = m.status === 'OPEN'
-    ? `<button class="tbtn buy" data-trade="${m.id}" data-side="BUY">Buy ${m.ask != null ? fp(m, m.ask) : ''}</button><button class="tbtn sell" data-trade="${m.id}" data-side="SELL">Sell ${m.bid != null ? fp(m, m.bid) : ''}</button>`
+    ? `<button class="tbtn sell" data-trade="${m.id}" data-side="SELL">Sell ${m.bid != null ? fp(m, m.bid) : ''}</button><button class="tbtn buy" data-trade="${m.id}" data-side="BUY">Buy ${m.ask != null ? fp(m, m.ask) : ''}</button>`
     : pill(m);
   return `<a class="srow" href="#/m/${m.id}"><div><div class="q">${m.word ? `“${esc(m.word)}”` : esc(m.question)}</div><div class="sub">${sub}</div></div>
     <div class="val">${bigValue(m)}</div>${mini(m)}<div class="srow-btns">${btns}</div></a>`;
@@ -564,7 +565,7 @@ function book(m, d) {
 // The ticket is rebuilt only when the market or its status changes, so typing isn't interrupted.
 function renderTicket(m) {
   const el = $('#mk-ticket'), T = S.ticket, gto = gtoOK(m), key = m.id + m.status + (S.me ? 1 : 0) + gto;
-  if (T.mid !== m.id) { Object.assign(T, { mid: m.id, price: '', theo: '', spread: '', ao: false, exp: 'gto' }); }
+  if (T.mid !== m.id) { Object.assign(T, { mid: m.id, side: T.side === 'QUOTE' ? 'QUOTE' : 'BUY', price: '', theo: '', spread: '', ao: false, exp: 'gto' }); }
   if (T.exp === 'gto' && !gto) T.exp = 'gtc';
   if (el._k === key) return updateTicket(m);
   el._k = key;
@@ -573,7 +574,7 @@ function renderTicket(m) {
     return;
   }
   const unit = m.kind === 'BINARY' ? '¢' : '';
-  el.innerHTML = `${m.status === 'OPEN' ? '<div class="quick" id="t-quick"></div>' : ''}<div class="seg"><button class="buy" data-tside="BUY">Buy${m.kind === 'BINARY' ? ' Yes' : ''}</button><button class="sell" data-tside="SELL">Sell${m.kind === 'BINARY' ? ' Yes' : ''}</button><button class="quote" data-tside="QUOTE">Quote</button></div>
+  el.innerHTML = `${m.status === 'OPEN' ? '<div class="quick" id="t-quick"></div>' : ''}<div class="seg"><button class="sell" data-tside="SELL">Sell${m.kind === 'BINARY' ? ' Yes' : ''}</button><button class="buy" data-tside="BUY">Buy${m.kind === 'BINARY' ? ' Yes' : ''}</button><button class="quote" data-tside="QUOTE">Quote</button></div>
     <form id="ticket-form" autocomplete="off">
       <label id="t-price-row">Limit price ${unit ? `<span class="muted">(¢)</span>` : ''}<div class="stepper"><button type="button" data-step="-1">−</button><input id="t-price" inputmode="${keypad(m)}" placeholder="${m.kind === 'BINARY' ? '0 – 100' : 'price'}"><button type="button" data-step="1">+</button></div></label>
       <div class="two" id="t-quote-row"><label>Theo${unit ? ` <span class="muted">(¢)</span>` : ''}<input id="t-theo" inputmode="${keypad(m)}" placeholder="fair value"></label>
@@ -1207,7 +1208,7 @@ function renderDesk(sid) {
     v.innerHTML = `<div class="page-h"><h1>Multiview</h1><div class="tabs" style="margin:0" id="desk-tabs"></div></div><div id="desk-login"></div>
       <div class="desk">${ms.map(m => `<div class="panel desk-col"><div id="dh-${m.id}"></div><div class="quick" id="dk-${m.id}"></div><div id="db-${m.id}"></div>
         <form class="desk-t" data-dform="${m.id}" autocomplete="off"><input id="dp-${m.id}" inputmode="${keypad(m)}" placeholder="Price${m.kind === 'BINARY' ? ' (¢)' : ''}"><input id="dq-${m.id}" type="number" min="1" max="15" value="1" title="Quantity">
-          <button class="btn btn-green btn-sm" value="BUY">Buy</button><button class="btn btn-red btn-sm" value="SELL">Sell</button></form>
+          <button class="btn btn-red btn-sm" value="SELL">Sell</button><button class="btn btn-green btn-sm" value="BUY">Buy</button></form>
         <div class="desk-foot" id="df-${m.id}"></div></div>`).join('') || `<div class="empty">No live markets right now.</div>`}</div>
       ${ms.length ? `<div class="panel"><h3>Recent trades</h3><div id="desk-tape"></div></div>` : ''}`;
   }
@@ -1348,6 +1349,8 @@ document.addEventListener('focusin', e => { if (pickNames[e.target.id]) showPick
 document.addEventListener('close', () => render(), true); // show whatever was waiting behind a dialog
 document.addEventListener('keydown', e => {
   if (e.key === 'Enter' && e.target.matches?.('.rfq-quote input')) { e.preventDefault(); e.target.closest('.rfq-quote').querySelector('[data-rfqquote]').click(); }
+  // Enter would press the form's first button, whichever side that is.
+  if (e.key === 'Enter' && e.target.matches?.('.desk-t input')) { e.preventDefault(); toast('Press Sell or Buy to place the order.', true); }
 });
 document.addEventListener('click', async e => {
   const pn = e.target.closest('[data-pickname]');
@@ -1422,7 +1425,8 @@ document.addEventListener('click', async e => {
   if (ds.price && t.matches('tr')) {
     const m = S.byId[route().id];
     S.ticket.price = m.kind === 'BINARY' ? ds.price : num(+ds.price / per(m));
-    S.ticket.side = ds.side;
+    // Copies the price only: never flip a Buy or Sell the trader picked.
+    if (S.ticket.side === 'QUOTE') S.ticket.side = ds.side;
     if ($('#t-price')) $('#t-price').value = S.ticket.price;
     if (phone()) $('#mk-ticket').scrollIntoView({ behavior: 'smooth', block: 'start' });
     return updateTicket(m);

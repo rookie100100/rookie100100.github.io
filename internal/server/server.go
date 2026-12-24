@@ -243,6 +243,10 @@ func (s *Server) step(tk *ticker) {
 		if d.News {
 			news = event("news", s.x.NewsFeed())
 		}
+		var flips []byte
+		if d.Flips {
+			flips = event("flips", s.x.FlipFeed())
+		}
 		mes, botMes := map[int64][]byte{}, map[int64][]byte{}
 		for _, c := range clients {
 			if c.uid == 0 || !d.Users[c.uid] {
@@ -311,6 +315,9 @@ func (s *Server) step(tk *ticker) {
 			}
 			if news != nil {
 				c.push(news)
+			}
+			if flips != nil { // before "me", so the page can hold back the P&L until the coin lands
+				c.push(flips)
 			}
 			if b := mes[c.uid]; b != nil {
 				c.push(b)
@@ -495,6 +502,7 @@ func (s *Server) stream(w http.ResponseWriter, r *http.Request) {
 			"details":     details,
 			"chat":        s.x.ChatFeed(),
 			"news":        s.x.NewsFeed(),
+			"flips":       s.x.FlipFeed(),
 			"leaderboard": s.x.Leaderboard(),
 			"adminLogin":  s.cfg.AdminPassword != "",
 			"build":       s.build,
@@ -611,6 +619,8 @@ type command struct {
 	Bid         int64             `json:"bid"`
 	Ask         int64             `json:"ask"`
 	Sub         engine.PushSub    `json:"sub"`
+	FlipID      int64             `json:"flipId"`
+	Call        string            `json:"call"` // flip: HEADS or TAILS
 }
 
 func (s *Server) cmd(w http.ResponseWriter, r *http.Request) {
@@ -707,6 +717,15 @@ func (s *Server) cmd(w http.ResponseWriter, r *http.Request) {
 		err = x.TradeRFQ(u.ID, c.RFQID, c.Side)
 	case "rfq.cancel":
 		err = x.CancelRFQ(u.ID, c.RFQID)
+	case "flip": // value: dollars a side
+		var f *engine.Flip
+		if f, err = x.RequestFlip(u.ID, c.Value, c.Call); err == nil {
+			data = f.ID
+		}
+	case "flip.take":
+		err = x.TakeFlip(u.ID, c.FlipID)
+	case "flip.cancel":
+		err = x.CancelFlip(u.ID, c.FlipID)
 	case "anon":
 		err = x.SetAnon(u.ID, c.Affirm)
 	case "vote":

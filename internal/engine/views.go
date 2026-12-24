@@ -140,7 +140,9 @@ type Me struct {
 	Positions []PositionView `json:"positions"`
 	PnL       float64        `json:"pnl"`
 	MaskedPnL float64        `json:"maskedPnl,omitempty"` // the part of PnL from masked markets, all together
-	RFQs      []RFQView      `json:"rfqs"` // sent and received, newest first
+	FlipPnL   int64          `json:"flipPnl"`             // the part of PnL from coin flips
+	Flips     []FlipView     `json:"flips"`               // your finished coin flips, newest first
+	RFQs      []RFQView      `json:"rfqs"`                // sent and received, newest first
 	// Private: your RFQ fills, so the UI can show P&L against each person.
 	RFQTrades []TraderTrade `json:"rfqTrades"`
 	Notices   []*Notice     `json:"notices"` // unread messages from the admin
@@ -330,6 +332,8 @@ func (x *Exchange) MeView(uid int64) *Me {
 			me.MaskedPnL += pnl
 		}
 	}
+	me.FlipPnL, me.Flips = x.myFlips(uid)
+	me.PnL += float64(me.FlipPnL)
 	for _, t := range x.st.Trades {
 		if t.RFQ && (t.BuyerID == uid || t.SellerID == uid) {
 			me.RFQTrades = append(me.RFQTrades, x.traderTrade(t, uid))
@@ -402,7 +406,8 @@ const EqualPot = 100_00
 // scaled so its winners make EqualPot between them (and its losers lose it), so
 // price scale, multiplier and volume don't make one market count more than
 // another. Open markets don't count: scaled up to a full pot, a thin new
-// market's bid/ask moves would swing the whole ranking.
+// market's bid/ask moves would swing the whole ranking. Coin flips are in P&L
+// but not in the equal-weighted one.
 func (x *Exchange) Leaderboard() []LBRow {
 	pot := map[int64]float64{} // market -> its winners' total P&L
 	for k, p := range x.pos {
@@ -425,6 +430,13 @@ func (x *Exchange) Leaderboard() []LBRow {
 			real[k.uid] += v
 		} else {
 			real[k.uid] += float64(p.Cash) + float64(p.Qty)*p.Avg
+		}
+	}
+	for _, f := range x.st.Flips {
+		for _, uid := range []int64{f.From, f.To} {
+			v := float64(f.pnl(uid))
+			pnl[uid] += v
+			real[uid] += v
 		}
 	}
 	for _, t := range x.st.Trades {
@@ -483,7 +495,19 @@ func (x *Exchange) TradesCSV() [][]string {
 func (x *Exchange) PositionsCSV() [][]string {
 	rows := [][]string{{"user", "via", "market_id", "question", "status", "qty", "cash_cents", "mark", "pnl_dollars"}}
 	rows = append(rows, x.positionRows(x.pos, "book")...)
-	return append(rows, x.positionRows(x.rpos, "rfq")...)
+	rows = append(rows, x.positionRows(x.rpos, "rfq")...)
+	for _, u := range x.st.Users { // coin flips: one line each, qty = how many
+		n, v := int64(0), int64(0)
+		for _, f := range x.st.Flips {
+			if f.Status == FlipDone && (f.From == u.ID || f.To == u.ID) {
+				n, v = n+1, v+f.pnl(u.ID)
+			}
+		}
+		if n > 0 {
+			rows = append(rows, []string{x.realName(u.ID), "flip", "", "Coin flips", "", itoa(n), itoa(v), "", ftoa(float64(v) / 100)})
+		}
+	}
+	return rows
 }
 
 func (x *Exchange) positionRows(ps map[pkey]*Position, via string) [][]string {

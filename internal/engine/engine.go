@@ -210,6 +210,8 @@ type State struct {
 	News []*News `json:"news,omitempty"`
 	// Requests for quote, oldest first, the last maxRFQs kept.
 	RFQs []*RFQ `json:"rfqs,omitempty"`
+	// Coin flips, oldest request first. Finished ones all stay: they are P&L.
+	Flips []*Flip `json:"flips,omitempty"`
 }
 
 type ChatMsg struct {
@@ -262,6 +264,7 @@ type Dirty struct {
 	Users   map[int64]bool // private views
 	Chat    bool
 	News    bool
+	Flips   bool
 	Save    bool
 	Notes   []Note   // push notifications to send
 	Fills   []Fill   // order-book fills, one per side, in trade order
@@ -826,7 +829,7 @@ func (x *Exchange) SetAnon(uid int64, on bool) error {
 			u.Alias = "anon_" + string(b)
 		}
 	}
-	x.dirty.List, x.dirty.Chat, x.dirty.News, x.dirty.Save = true, true, true, true
+	x.dirty.List, x.dirty.Chat, x.dirty.News, x.dirty.Flips, x.dirty.Save = true, true, true, true, true
 	x.dirty.Users[uid] = true // also refreshes the leaderboard
 	for _, m := range x.st.Markets {
 		x.dirty.Markets[m.ID] = true
@@ -2196,6 +2199,7 @@ func (x *Exchange) uncross(m *Market) {
 func (x *Exchange) Tick() bool {
 	now := x.Now()
 	changed := x.expireRFQs()
+	changed = x.landFlips() || changed
 	for _, o := range x.sortedOrders() {
 		if o.Expires != nil && !now.Before(*o.Expires) {
 			x.removeOrder(o)

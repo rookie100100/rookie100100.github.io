@@ -587,3 +587,78 @@ func TestStraddle(t *testing.T) {
 		}
 	}
 }
+
+func TestProposeMultiplier(t *testing.T) {
+	x, _, _, _, a, _ := setup(t)
+	u := x.users[a]
+	// A count quoted in 1s at $15 each; a call struck at 40 (× 15) on it.
+	m, err := x.Propose(u.ID, MarketSpec{Question: "How many?", Kind: Numeric, Tick: 15_00, Mult: 15})
+	if err != nil || m.Mult != 15 || FmtPrice(m, 40*15_00) != "40" {
+		t.Fatalf("number: %+v %v", m, err)
+	}
+	c, err := x.Propose(u.ID, MarketSpec{Question: "How many, call?", Kind: Call, Tick: 15_00, Strike: 40 * 15_00, Mult: 15})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := x.Action(c.ID, "settle", 42*15_00, nil); err != nil || *c.Settle != 30_00 {
+		t.Fatalf("call settled at %v, %v; want 3000", c.Settle, err)
+	}
+	if b, err := x.Propose(u.ID, MarketSpec{Question: "Will it rain?", Kind: Binary, Mult: 5}); err != nil || b.Mult != 0 {
+		t.Fatalf("a Yes/No market has no multiplier: %+v %v", b, err)
+	}
+	for _, sp := range []MarketSpec{
+		{Tick: 100, Mult: -1}, {Tick: 101_00, Mult: 101}, // multiplier out of range
+		{Tick: 22_00, Mult: 2},   // quoted tick 11
+		{Tick: 200_00, Mult: 50}, // a $200 tick
+		{Tick: 1, Mult: 10},      // quoted tick 0.001
+	} {
+		sp.Question, sp.Kind = "How many?", Numeric
+		if _, err := x.Propose(u.ID, sp); err == nil {
+			t.Errorf("accepted %+v", sp)
+		}
+	}
+}
+
+func TestSetMult(t *testing.T) {
+	x, _, _, _, a, b := setup(t)
+	m, _ := x.Propose(a, MarketSpec{Question: "How many?", Kind: Numeric, Tick: 1_00})
+	call, _ := x.Propose(a, MarketSpec{Question: "How many, call?", Kind: Call, Tick: 1_00, Strike: 40_00})
+	over, _ := x.Propose(a, MarketSpec{Question: "More than 35?", Kind: Binary})
+	call.Of, over.Of, over.Over = m.ID, m.ID, 35_00
+	order(t, x, a, m, Buy, 40_00, 2, false)
+	order(t, x, b, m, Sell, 40_00, 1, false)
+	if x.SetMult(b, m.ID, 15) == nil {
+		t.Fatal("needs the Settler flag")
+	}
+	x.users[b].Settler = true
+	if x.SetMult(b, m.ID, 101) == nil || x.SetMult(b, over.ID, 2) == nil {
+		t.Fatal("out of range, or Yes/No, should be refused")
+	}
+	if err := x.SetMult(b, m.ID, 15); err != nil {
+		t.Fatal(err)
+	}
+	p := x.pos[pkey{a, m.ID}]
+	if m.Tick != 15_00 || m.Bids[0].Price != 600_00 || m.Bids[0].Remaining != 1 || x.last[m.ID] != 600_00 ||
+		x.volume[m.ID] != 1 || p.Qty != 1 || p.Cash != -600_00 || p.Avg != 600_00 || FmtPrice(m, m.Bids[0].Price) != "40" {
+		t.Fatalf("x15: %+v bid %+v pos %+v", m, m.Bids[0], p)
+	}
+	if x.CheckMult(m.ID, 1) == nil || x.CheckMult(m.ID, 15) != nil || x.CheckMult(m.ID, 0) != nil {
+		t.Fatal("only a stale multiplier should be refused")
+	}
+	if err := x.SetMult(b, m.ID, 1); err != nil || m.Mult != 0 || m.Tick != 1_00 || m.Bids[0].Price != 40_00 || x.pos[pkey{a, m.ID}].Cash != -40_00 {
+		t.Fatalf("back to x1: %v %+v", err, m)
+	}
+	// Linked markets settle from the same result whatever each one's multiplier.
+	if x.SetMult(b, m.ID, 15) != nil || x.SetMult(b, call.ID, 2) != nil {
+		t.Fatal("rescale")
+	}
+	if err := x.Action(m.ID, "settle", 30*15_00, nil); err != nil || *over.Settle != 0 || *call.Settle != 0 {
+		t.Fatalf("30: %v over=%d call=%d", err, *over.Settle, *call.Settle)
+	}
+	if err := x.Action(m.ID, "settle", 42*15_00, nil); err != nil || *over.Settle != 100 || *call.Settle != 4_00 {
+		t.Fatalf("42: %v over=%d call=%d", err, *over.Settle, *call.Settle)
+	}
+	if x.SetMult(b, m.ID, 2) == nil {
+		t.Fatal("a settled market's multiplier is fixed")
+	}
+}

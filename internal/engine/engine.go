@@ -49,7 +49,7 @@ const (
 	Numeric Kind = "NUMERIC"
 	Call    Kind = "CALL" // pays max(result − strike, 0)
 	Put     Kind = "PUT"  // pays max(strike − result, 0)
-	// Straddle pays |result − strike|. Admin only; may have its own multiplier.
+	// Straddle pays |result − strike|. Admin only.
 	Straddle Kind = "STRADDLE"
 )
 
@@ -75,7 +75,7 @@ type User struct {
 	Push     []*PushSub `json:"push,omitempty"`     // Web Push subscriptions, one per device
 	Notices  []*Notice  `json:"notices,omitempty"`  // messages from the admin, newest last
 	Reporter bool       `json:"reporter,omitempty"` // may post news (as the admin can)
-	Settler  bool       `json:"settler,omitempty"`  // may settle a live market alone, without a vote
+	Settler  bool       `json:"settler,omitempty"`  // may settle a live market alone, without a vote, and change its multiplier
 	Created  time.Time  `json:"created"`
 }
 
@@ -1071,19 +1071,21 @@ type MarketSpec struct {
 	Max         int64  `json:"max"`
 	Tick        int64  `json:"tick"`
 	Strike      int64  `json:"strike"` // options
-	// Straddles only: the multiplier (prices and strike are × this) and the
-	// NUMERIC market it settles from.
+	// The multiplier (0 = 1; not for BINARY): Tick, Strike, Min and Max are
+	// already × this, as in Market.
 	Mult int64 `json:"mult"`
-	Of   int64 `json:"of"`
+	Of   int64 `json:"of"` // straddles only: the NUMERIC market it settles from
 	// A NUMERIC market is bounded to Min..Max if Max > Min, else unbounded.
 	// Binary markets are always 0..100 and options are never bounded.
 }
 
-// MaxTick caps the tick size (cents) of a proposed market; the admin can edit
-// a market's tick up to MaxAdminTick.
+// MaxTick caps the tick size (cents) of a proposed market as quoted, before its
+// multiplier. MaxAdminTick caps what a tick is worth, multiplier included, both
+// there and when the admin edits a market's tick.
 const (
 	MaxTick      = 10_00
 	MaxAdminTick = 100_00
+	MaxMult      = 100
 )
 
 // Propose adds a market. It opens straight away; no approval needed.
@@ -1103,8 +1105,23 @@ func (x *Exchange) Propose(uid int64, sp MarketSpec) (*Market, error) {
 	if sp.SeriesID != 0 && x.series[sp.SeriesID] == nil {
 		return nil, errors.New("Unknown series.")
 	}
-	if sp.Kind != Binary && sp.Tick > MaxTick {
-		return nil, errors.New("The tick size is capped at $10.")
+	if sp.Kind == Binary || sp.Mult == 1 {
+		sp.Mult = 0
+	}
+	if sp.Mult < 0 || sp.Mult > MaxMult {
+		return nil, fmt.Errorf("The multiplier must be a whole number from 1 to %d.", MaxMult)
+	}
+	if sp.Kind != Binary {
+		mult := max(sp.Mult, 1)
+		if sp.Tick > MaxTick*mult {
+			return nil, errors.New("The tick size is capped at $10.")
+		}
+		if sp.Tick > MaxAdminTick {
+			return nil, errors.New("Tick × multiplier is capped at $100.")
+		}
+		if sp.Tick%mult != 0 { // prices are shown to 2 decimals
+			return nil, errors.New("The tick size must be a multiple of 0.01.")
+		}
 	}
 	switch sp.Kind {
 	case Binary:
@@ -1127,8 +1144,8 @@ func (x *Exchange) Propose(uid int64, sp MarketSpec) (*Market, error) {
 		if !u.Admin {
 			return nil, errors.New("Only the admin can create straddles.")
 		}
-		if sp.Tick <= 0 || sp.Strike%sp.Tick != 0 || abs(sp.Strike) > MaxPrice || sp.Mult < 0 || sp.Mult > 100 {
-			return nil, errors.New("Straddles need a tick size, with the strike on the tick, and a multiplier up to 100.")
+		if sp.Tick <= 0 || sp.Strike%sp.Tick != 0 || abs(sp.Strike) > MaxPrice {
+			return nil, errors.New("Straddles need a tick size, with the strike on the tick.")
 		}
 		if b := x.markets[sp.Of]; b == nil || b.Kind != Numeric || b.Status == Settled || b.Status == Rejected {
 			return nil, errors.New("Pick a live number market for the straddle to settle from.")
@@ -1141,7 +1158,7 @@ func (x *Exchange) Propose(uid int64, sp MarketSpec) (*Market, error) {
 		sp.Strike = 0
 	}
 	if sp.Kind != Straddle {
-		sp.Mult, sp.Of = 0, 0
+		sp.Of = 0
 	}
 	m := &Market{ID: x.id(), SeriesID: sp.SeriesID, Question: q, Description: d, Kind: sp.Kind,
 		Min: sp.Min, Max: sp.Max, Tick: sp.Tick, Strike: sp.Strike, Mult: sp.Mult, Of: sp.Of, Status: Open, ProposerID: uid, Created: x.Now(),
@@ -1291,7 +1308,7 @@ func (x *Exchange) Action(mid int64, action string, value int64, ends *time.Time
 				r := result
 				if d.Kind == Binary {
 					r = 0
-					if result > d.Over {
+					if result > d.Over*max(m.Mult, 1) {
 						r = 100
 					}
 				} else { // into the linked market's price units
@@ -1304,6 +1321,127 @@ func (x *Exchange) Action(mid int64, action string, value int64, ends *time.Time
 		return errors.New("Unknown action.")
 	}
 	x.touchMarket(m)
+	return nil
+}
+
+// SetMult changes a live market's multiplier, for the admin or a Settler.
+// Prices look the same as before but are worth more or less: resting orders,
+// past trades and open positions (so everyone's P&L here) are all rescaled.
+func (x *Exchange) SetMult(uid, mid, mult int64) error {
+	if u := x.users[uid]; u == nil || !u.Admin && !u.Settler {
+		return errors.New("You can't change multipliers.")
+	}
+	m := x.markets[mid]
+	if m == nil {
+		return errors.New("Unknown market.")
+	}
+	if m.Kind == Binary {
+		return errors.New("Yes / No markets have no multiplier.")
+	}
+	if m.Status == Proposed || m.Status == Rejected || m.Status == Settled {
+		return fmt.Errorf("Can't change a market that is %s.", strings.ToLower(string(m.Status)))
+	}
+	if mult < 1 || mult > MaxMult {
+		return fmt.Errorf("The multiplier must be a whole number from 1 to %d.", MaxMult)
+	}
+	old := max(m.Mult, 1)
+	if mult == old {
+		return nil
+	}
+	if mult > old && m.Tick/old*mult > MaxAdminTick {
+		return errors.New("Tick × multiplier is capped at $100.")
+	}
+	// Every stored price, checked first so that it's all or nothing.
+	ps := []*int64{&m.Tick, &m.Strike, &m.Min, &m.Max}
+	users := map[int64]bool{}
+	for _, o := range append(append([]*Order{}, m.Bids...), m.Asks...) {
+		ps = append(ps, &o.Price)
+		users[o.UserID] = true
+	}
+	for _, t := range x.st.Trades {
+		if t.MarketID == mid {
+			ps = append(ps, &t.Price)
+			users[t.BuyerID], users[t.SellerID] = true, true
+		}
+	}
+	for _, r := range x.st.RFQs {
+		if r.MarketID != mid {
+			continue
+		}
+		ps = append(ps, &r.Tick, &r.Price)
+		if r.Bid != nil {
+			ps = append(ps, r.Bid)
+		}
+		if r.Ask != nil {
+			ps = append(ps, r.Ask)
+		}
+		users[r.From], users[r.To] = true, true
+	}
+	for _, p := range ps {
+		if *p%old != 0 {
+			return errors.New("Some prices here are finer than 0.01, so they can't be rescaled.")
+		}
+		if abs(*p/old*mult) > MaxPrice {
+			return errors.New("Some prices here would be too large with that multiplier.")
+		}
+	}
+	for _, p := range ps {
+		*p = *p / old * mult
+	}
+	for _, r := range m.Resolutions {
+		r.Value = r.Value * mult / old
+	}
+	scaled := func(p *int64) *int64 {
+		if p == nil {
+			return nil
+		}
+		return ptr(*p * mult / old)
+	}
+	qs := x.st.Quotes[mid]
+	for i := range qs {
+		qs[i].Bid, qs[i].Ask = scaled(qs[i].Bid), scaled(qs[i].Ask)
+	}
+	m.Mult = mult
+	if mult == 1 {
+		m.Mult = 0
+	}
+	for _, r := range x.st.RFQs {
+		if r.MarketID == mid {
+			r.Mult = m.Mult
+		}
+	}
+	// Rebuild what is worked out from the trades.
+	for _, pos := range []map[pkey]*Position{x.pos, x.rpos} {
+		for k := range pos {
+			if k.mid == mid {
+				delete(pos, k)
+			}
+		}
+	}
+	delete(x.mtrades, mid)
+	delete(x.last, mid)
+	delete(x.volume, mid)
+	for _, t := range x.st.Trades {
+		if t.MarketID == mid {
+			x.applyTrade(t)
+		}
+	}
+	if OrderLog != nil {
+		fmt.Fprintf(OrderLog, "%s mult %s m%d %d -> %d\n", x.Now().UTC().Format("2006-01-02T15:04:05.000"), x.realName(uid), mid, old, mult)
+	}
+	for id := range users {
+		x.touchUser(id)
+	}
+	x.touchMarket(m)
+	return nil
+}
+
+// CheckMult refuses a command whose prices were worked out with a multiplier
+// (0: not given) that the market no longer has.
+func (x *Exchange) CheckMult(mid, mult int64) error {
+	if m := x.markets[mid]; m != nil && mult != 0 && mult != max(m.Mult, 1) {
+		return errors.New("The multiplier just changed. Check the market and try again.")
+	}
 	return nil
 }
 

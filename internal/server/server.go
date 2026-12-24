@@ -600,6 +600,7 @@ type command struct {
 	Question    string            `json:"question"`
 	Description string            `json:"description"`
 	Tick        int64             `json:"tick"`
+	Mult        int64             `json:"mult"` // optional: the multiplier the caller's prices assume
 	Affirm      bool              `json:"affirm"`
 	Text        string            `json:"text"`
 	ChatID      int64             `json:"chatId"`
@@ -635,9 +636,22 @@ func (s *Server) cmd(w http.ResponseWriter, r *http.Request) {
 		reply(w, nil, errors.New("Admins only."))
 		return
 	}
+	switch c.Op {
+	case "order", "quote", "cancelAll", "resolve", "settle", "mult", "rfq", "rfq.quote", "rfq.trade", "market.action", "market.edit":
+		mid := c.MarketID
+		if c.Op == "rfq" {
+			mid = c.RFQ.MarketID
+		}
+		if err := x.CheckMult(mid, c.Mult); err != nil {
+			reply(w, nil, err)
+			return
+		}
+	}
 	var data any
 	var err error
 	switch c.Op {
+	case "mult":
+		err = x.SetMult(u.ID, c.MarketID, c.Value)
 	case "order":
 		data, err = x.PlaceOrder(u.ID, c.OrderReq)
 	case "quote":

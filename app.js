@@ -376,8 +376,17 @@ function renderHome() {
   const groups = [...S.series, { id: 0, name: 'Other' }].map(s => ({ s, ms: list.filter(m => m.seriesId === s.id) })).filter(g => g.ms.length);
   const rank = g => Math.min(...g.ms.map(m => ORDER[m.status]));
   groups.sort((a, b) => rank(a) - rank(b)); // settled last, otherwise the admin's category order (stable sort)
-  setHTML($('#groups'), groups.length ? groups.map(g => seriesBlock(g.s, g.ms)).join('')
-    : `<div class="empty">${S.cat === 'proposed' ? 'No proposals waiting.' : 'No markets here yet.'} <br><br><button class="btn" data-propose>Propose one</button></div>`);
+  setHTML($('#groups'), (groups.length ? groups.map(g => seriesBlock(g.s, g.ms)).join('')
+    : `<div class="empty">${S.cat === 'proposed' ? 'No proposals waiting.' : 'No markets right now.'} <br><br><button class="btn" data-propose>Propose one</button></div>`) + archivedBlock());
+}
+// While nothing is on, the settled Exotics that dropped off the home page come back below, newest first.
+function archivedBlock() {
+  if (S.cat === 'proposed' || S.markets.some(m => ['OPEN', 'AUCTION', 'PENDING', 'CLOSED'].includes(m.status))) return '';
+  const q = S.q.trim().toLowerCase();
+  const ms = S.markets.filter(m => settledExotic(m) && (S.cat === 'all' || m.seriesId === +S.cat)
+    && (!q || m.question.toLowerCase().includes(q) || seriesName(m.seriesId).toLowerCase().includes(q))).sort((a, b) => b.id - a.id);
+  return ms.length ? `<section class="series"><div class="series-h"><div><h2>Archived</h2><div class="when">${ms.length} settled market${ms.length === 1 ? '' : 's'}</div></div>
+    <div class="meta"><span>${kfmt(ms.reduce((a, m) => a + m.volume, 0))} traded</span></div></div>${ms.map(srow).join('')}</section>` : '';
 }
 
 // ---------------------------------------------------------------- coin flips

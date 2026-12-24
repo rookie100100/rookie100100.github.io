@@ -53,4 +53,4 @@
   .trades .c-t { width: 60px; } .trades .c-p { width: 56px; } .trades .c-q { width: 32px; }
 }
 @media (max-width: 700px) { .tape-stats .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); } .tape-stats .stat:last-child { grid-column: span 2; } }
-@media (max-width: 700px) { .lb th:nth-child(3), .lb td:nth-child(3), .lb th:nth-child(4), .lb td:nth-child(4) { display: none; } }
+@media (max-width: 700px) { .lb th:nth-child(3), .lb td:nth-child(3), .lb th:nth-child(4), .lb td:nth-child(4), .lb th:nth-child(5), .lb td:nth-child(5), .lb th:nth-child(6), .lb td:nth-child(6) { display: none; } }

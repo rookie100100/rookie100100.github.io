@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"math"
 	"sort"
 	"strconv"
 	"time"
@@ -144,6 +145,7 @@ type LBRow struct {
 	Rank   int     `json:"rank"`
 	Name   string  `json:"name"`
 	PnL    float64 `json:"pnl"`
+	Equal  float64 `json:"equal"`      // equal-weighted P&L (see Leaderboard); the board ranks by it
 	Real   float64 `json:"realized"`   // closed out or settled
 	Unreal float64 `json:"unrealized"` // open qty vs mark, from average entry
 	Trades int     `json:"trades"`
@@ -381,7 +383,18 @@ func (x *Exchange) traderTrade(t *Trade, uid int64) TraderTrade {
 	return tt
 }
 
+// EqualPot is what each market's winners share in the equal-weighted P&L, in cents.
+const EqualPot = 100_00
+
+// Leaderboard ranks everyone by equal-weighted P&L: each market's P&L is scaled
+// so its winners make EqualPot between them (and its losers lose it), so price
+// scale, multiplier and volume don't make one market count more than another.
 func (x *Exchange) Leaderboard() []LBRow {
+	pot := map[int64]float64{} // market -> its winners' total P&L
+	for k, p := range x.pos {
+		pot[k.mid] += max(x.PnL(p, x.markets[k.mid]), 0)
+	}
+	equal := map[int64]float64{}
 	pnl, real := map[int64]float64{}, map[int64]float64{}
 	trades := map[int64]int{}
 	vol := map[int64]int64{}
@@ -389,6 +402,9 @@ func (x *Exchange) Leaderboard() []LBRow {
 		m := x.markets[k.mid]
 		v := x.PnL(p, m)
 		pnl[k.uid] += v
+		if pot[k.mid] >= 0.01 { // nobody is up or down yet (or only by float noise)
+			equal[k.uid] += v / pot[k.mid] * EqualPot
+		}
 		if m.Settle != nil || m.Status == Rejected {
 			real[k.uid] += v
 		} else {
@@ -411,18 +427,18 @@ func (x *Exchange) Leaderboard() []LBRow {
 			if u.Alias != "" {
 				id = 0
 			}
-			rows = append(rows, LBRow{ID: id, Anon: u.Alias != "", Name: u.Public(), PnL: v, Real: real[uid], Unreal: v - real[uid], Trades: trades[uid], Volume: vol[uid]})
+			rows = append(rows, LBRow{ID: id, Anon: u.Alias != "", Name: u.Public(), PnL: v, Equal: math.Round(equal[uid]), Real: real[uid], Unreal: v - real[uid], Trades: trades[uid], Volume: vol[uid]})
 		}
 	}
 	sort.Slice(rows, func(i, j int) bool {
-		if rows[i].PnL != rows[j].PnL {
-			return rows[i].PnL > rows[j].PnL
+		if rows[i].Equal != rows[j].Equal {
+			return rows[i].Equal > rows[j].Equal
 		}
 		return rows[i].Name < rows[j].Name
 	})
 	for i := range rows {
 		rows[i].Rank = i + 1
-		if i > 0 && rows[i].PnL == rows[i-1].PnL {
+		if i > 0 && rows[i].Equal == rows[i-1].Equal {
 			rows[i].Rank = rows[i-1].Rank
 		}
 	}

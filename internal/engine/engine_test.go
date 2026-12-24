@@ -431,6 +431,24 @@ func TestMult(t *testing.T) {
 	}
 }
 
+func TestEqualWeighted(t *testing.T) {
+	x, _, small, _, a, b := setup(t)
+	small2, _ := x.Propose(a, MarketSpec{Question: "Will it snow?", Kind: Binary})
+	big, _ := x.Propose(a, MarketSpec{Question: "How many?", Kind: Numeric, Tick: 1_00})
+	for _, m := range []*Market{small, small2} { // alice makes a little on two markets
+		order(t, x, b, m, Buy, 60, 1, false)
+		order(t, x, a, m, Sell, 60, 1, false)
+		x.Action(m.ID, "settle", 0, nil)
+	}
+	order(t, x, a, big, Sell, 10_00, 5, false) // and loses a lot on one
+	order(t, x, b, big, Buy, 10_00, 5, false)
+	x.Action(big.ID, "settle", 900_00, nil)
+	lb := x.Leaderboard()
+	if lb[0].ID != a || lb[0].PnL >= 0 || lb[0].Equal != EqualPot || lb[1].Equal != -EqualPot {
+		t.Fatalf("%+v", lb)
+	}
+}
+
 func TestNews(t *testing.T) {
 	x, _, m, admin, a, b := setup(t)
 	x.Drain()

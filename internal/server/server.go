@@ -59,15 +59,18 @@ type Server struct {
 
 	build string  // hash of the web files; pages reload when it changes
 	push  *pusher // nil if the VAPID key couldn't be set up
+
+	visits *visitLog
 }
 
 type client struct {
-	uid   int64
-	admin bool
-	bot   bool // light stream: books, trades, fills; no chart, chat or leaderboard
-	ch    chan []byte
-	gone  chan struct{}
-	once  sync.Once
+	uid     int64
+	admin   bool
+	browser string // random visitor ID, see visits.go
+	bot     bool   // light stream: books, trades, fills; no chart, chat or leaderboard
+	ch      chan []byte
+	gone    chan struct{}
+	once    sync.Once
 }
 
 func (c *client) push(b []byte) {
@@ -99,6 +102,8 @@ func New(cfg Config) (*Server, error) {
 	if s.push, err = newPusher(cfg.DataDir); err != nil {
 		log.Printf("web push off: %v", err)
 	}
+	s.visits = newVisitLog(cfg.DataDir, time.Now())
+	go s.visits.loop(s.stop)
 	go s.loop()
 	return s, nil
 }
@@ -120,6 +125,7 @@ func buildID(pub fs.FS) string {
 func (s *Server) Close() {
 	close(s.stop)
 	<-s.done
+	<-s.visits.done
 	s.mu.Lock()
 	b, err := json.MarshalIndent(s.x.State(), "", " ")
 	s.mu.Unlock()
@@ -350,6 +356,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/login", s.login)
 	mux.HandleFunc("POST /api/logout", s.logout)
 	mux.HandleFunc("POST /api/cmd", s.cmd)
+	mux.HandleFunc("POST /api/view", s.view)
+	mux.HandleFunc("GET /api/admin/views", s.views)
 	mux.HandleFunc("GET /api/admin/trades.csv", s.csv("trades", func() [][]string { return s.x.TradesCSV() }))
 	mux.HandleFunc("GET /api/admin/positions.csv", s.csv("positions", func() [][]string { return s.x.PositionsCSV() }))
 	mux.HandleFunc("GET /api/trader/{id}", s.trader)
@@ -458,6 +466,9 @@ func (s *Server) stream(w http.ResponseWriter, r *http.Request) {
 	h.Set("X-Accel-Buffering", "no")
 
 	c := &client{ch: make(chan []byte, 256), gone: make(chan struct{}), bot: r.URL.Query().Get("bot") == "1"}
+	if v := r.URL.Query().Get("v"); visitorID.MatchString(v) {
+		c.browser = v
+	}
 	s.mu.Lock()
 	u := s.user(r)
 	if u != nil {

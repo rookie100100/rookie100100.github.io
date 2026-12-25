@@ -114,13 +114,21 @@ async function act(op, body, okMsg) {
   catch (e) { if (S.me) toast(e.message, true); return undefined; }
 }
 
+// Visit counting (server: visits.go). While on screen, the page says so every 25s,
+// under a random ID that stands for this browser.
+let vid = localStorage.getItem('qt_vid') || '';
+if (!/^[0-9a-f]{16}$/.test(vid)) localStorage.setItem('qt_vid', vid = [...crypto.getRandomValues(new Uint8Array(8))].map(b => b.toString(16).padStart(2, '0')).join(''));
+const seen = () => { if (!document.hidden && es?.readyState === EventSource.OPEN) post('/api/view', { v: vid }).catch(() => {}); };
+setInterval(seen, 25e3);
+document.addEventListener('visibilitychange', seen);
+
 let es;
 function connect() {
   if (es) es.close();
-  es = new EventSource(withTok('/api/stream'));
+  es = new EventSource(withTok('/api/stream?v=' + vid));
   // A down server (e.g. 502 from the proxy) closes the stream for good; retry.
   es.onerror = () => { downSoon(); if (es.readyState === EventSource.CLOSED) { clearTimeout(connect.t); connect.t = setTimeout(connect, 700); } };
-  es.onopen = () => setDown(false);
+  es.onopen = () => { setDown(false); seen(); };
   if (!S.build) downSoon(5000);
   const on = (ev, fn) => es.addEventListener(ev, e => { fn(JSON.parse(e.data)); render(); });
   on('snapshot', d => {
@@ -274,7 +282,7 @@ let lastRoute = '';
 function render() {
   const r = route(), key = r.page + r.id;
   if (key !== lastRoute) { lastRoute = key; $('#view').innerHTML = ''; $('#view')._h = null; window.scrollTo(0, 0); }
-  document.querySelectorAll('[data-nav]').forEach(a => a.classList.toggle('on', a.dataset.nav === r.page));
+  document.querySelectorAll('[data-nav]').forEach(a => a.classList.toggle('on', a.dataset.nav === (r.page === 'viewers' ? 'admin' : r.page)));
   $('#nav-admin').hidden = !S.me?.admin;
   $('#btn-propose').textContent = S.me?.admin ? 'New market' : 'Propose market';
   renderUser();
@@ -298,6 +306,7 @@ function render() {
   else if (r.page === 'bots') renderBots();
   else if (r.page === 'desk') renderDesk(r.id);
   else if (r.page === 'admin') renderAdmin();
+  else if (r.page === 'viewers') renderViewers();
   else renderHome();
 }
 function renderUser() {
@@ -1452,13 +1461,66 @@ function renderBots() {
       <p class="muted">Be nice: no spamming the book or off-market orders.</p></div>`);
 }
 
+// ---------------------------------------------------------------- viewers page (admin)
+async function loadViews() {
+  if (S.vwBusy) return;
+  S.vwBusy = true;
+  try {
+    const r = await fetch(API + '/api/admin/views', { headers: { Authorization: 'Bearer ' + tok } }), j = await r.json();
+    if (j.ok) S.vw = j.data;
+    S.vwErr = j.ok ? '' : j.error;
+  } catch { S.vwErr = 'Could not load.'; }
+  S.vwBusy = false; S.vwAt = Date.now();
+  if (route().page === 'viewers') render();
+}
+const dur = s => s < 60 ? '<1 min' : s < 3600 ? `${Math.round(s / 60)} min` : `${Math.floor(s / 3600)} h ${Math.floor(s % 3600 / 60)} min`;
+// Bars, one per time slot. The line above says the peak, or the bar under the pointer.
+function viewBars(bars, label, tick, unit) {
+  const top = bars.reduce((a, b) => b.n > a.n ? b : a), max = Math.max(1, top.n), n = bars.length;
+  const val = b => `${num(b.n)} ${unit}${b.n === 1 ? '' : 's'}`;
+  const peak = top.n ? `Peak: ${val(top)}, ${label(top.at)}` : 'No viewers yet';
+  return `<div class="vchart"><div class="vread" data-peak="${esc(peak)}">${esc(peak)}</div>
+    <div class="vbars" role="img" aria-label="${esc(peak)}">${bars.map(b => `<div class="vbar" data-tip="${esc(`${val(b)}, ${label(b.at)}`)}"><i style="height:${b.n / max * 100}%"></i></div>`).join('')}</div>
+    <div class="vaxis">${[0, 1, 2, 3].map(i => `<span>${tick(bars[Math.floor(i * n / 4)].at)}</span>`).join('')}</div></div>`;
+}
+function renderViewers() {
+  const v = $('#view');
+  if (!S.me?.admin) return renderAdmin();
+  if (!S.vwAt || Date.now() - S.vwAt > 15e3) loadViews();
+  const d = S.vw;
+  if (!d) return setHTML(v, `<div class="empty">${S.vwErr ? esc(S.vwErr) : 'Loading…'}</div>`);
+  const hm = { hour: 'numeric', minute: '2-digit' }, day = { weekday: 'short', day: 'numeric', month: 'short' }, today = d.days[0];
+  const kpi = (k, x, sub) => `<div class="kpi"><div class="k">${k}</div><div class="v">${x}</div><div class="muted">${sub}</div></div>`;
+  const hour = h => `${h % 12 || 12} ${h < 12 ? 'am' : 'pm'}`, wk = !!S.vwWeek;
+  setHTML(v, `<div class="page-h"><h1>Viewers</h1><a class="muted" href="#/admin">← Admin</a></div>
+    ${S.vwErr ? `<div class="banner done">${esc(S.vwErr)} Showing the last numbers.</div>` : ''}
+    <div class="kpis">${kpi('Looking now', d.now, `${d.nowIn} logged in`)}${kpi('Open in the background', d.background, 'connected, not on screen')}
+      ${kpi('Visitors today', today?.visitors || 0, `${today?.loggedIn || 0} traders`)}${kpi('Visits today', today?.visits || 0, `${dur(today?.secs || 0)} in total`)}</div>
+    <div class="panel"><div class="page-h" style="margin-bottom:8px"><h3 style="margin:0">Viewers over time</h3><div class="tabs" style="margin:0"><button class="tab ${wk ? '' : 'on'}" data-vweek="0">24 hours</button><button class="tab ${wk ? 'on' : ''}" data-vweek="1">7 days</button></div></div>
+      ${wk ? viewBars(d.week, t => `${sydney(t, { ...day, ...hm })} to ${sydney(t + 2 * 36e5, hm)}`, t => sydney(t, day), 'viewer')
+        : viewBars(d.day, t => `${sydney(t, { weekday: 'short', ...hm })} to ${sydney(t + 9e5, hm)}`, t => sydney(t, { weekday: 'short', ...hm }), 'viewer')}</div>
+    <div class="panel"><h3>Busiest hours <span class="muted" style="font-size:13px;font-weight:480">average viewers in each hour, last 30 days, Sydney time</span></h3>
+      ${viewBars(d.hours, h => `${hour(h)} to ${hour((h + 1) % 24)}`, hour, 'viewer')}</div>
+    <div class="panel"><h3>By day</h3>${d.days.length ? `<table><tr><th>Day</th><th class="r">Visitors</th><th class="r">Traders</th><th class="r">Visits</th><th class="r">Time on screen</th></tr>
+      ${d.days.map(x => `<tr><td>${sydney(x.at, day)}</td><td class="r">${x.visitors}</td><td class="r">${x.loggedIn}</td><td class="r">${x.visits}</td><td class="r">${dur(x.secs)}</td></tr>`).join('')}</table>` : '<div class="muted">No visits yet.</div>'}</div>
+    <div class="panel"><h3>Recent visits</h3>${d.recent.length ? `<table><tr><th>Started</th><th>Who</th><th class="r">Length</th></tr>
+      ${d.recent.map(x => `<tr><td class="muted">${sydney(x.start, { ...day, ...hm })}</td><td>${x.name ? esc(x.name) + (x.anon ? ' <span class="muted" title="Anonymous to other traders">🕶</span>' : '') : '<span class="muted">Not logged in</span>'}</td>
+        <td class="r">${x.live ? '<span class="live-count">● now</span> · ' : ''}${dur(x.secs)}</td></tr>`).join('')}</table>` : '<div class="muted">No visits yet.</div>'}</div>
+    <div class="muted">${d.since ? `Counting since ${sydney(d.since, { ...day, ...hm })}. ` : ''}A visit is time with the page on screen; over 5 minutes away starts a new one. A trader counts once however many devices they use; someone who never logs in counts once per browser. Bots and logged-in admins aren't counted.</div>`);
+}
+const viewTip = e => {
+  const c = e.target.closest?.('.vchart'), b = e.target.closest?.('.vbar');
+  document.querySelectorAll('.vread').forEach(r => { r.textContent = b && c?.contains(r) ? b.dataset.tip : r.dataset.peak; });
+};
+document.addEventListener('pointerover', viewTip);
+
 // ---------------------------------------------------------------- admin page
 function renderAdmin() {
   const v = $('#view');
   if (!S.me?.admin) return setHTML(v, `<div class="empty">Admins only. Log in as <b>admin</b>.<br><br>${S.me ? '' : `<button class="btn btn-dark btn-sm" data-login>Log in</button>`}</div>`);
   if (v._h !== 'admin') {
     v._h = 'admin';
-    v.innerHTML = `<div class="page-h"><h1>Admin</h1><span><a class="btn btn-sm" href="${esc(withTok('/api/admin/trades.csv'))}">Trades CSV</a> <a class="btn btn-sm" href="${esc(withTok('/api/admin/positions.csv'))}">Positions CSV</a></span></div>
+    v.innerHTML = `<div class="page-h"><h1>Admin</h1><span><a class="btn btn-sm btn-dark" href="#/viewers">Viewers</a> <a class="btn btn-sm" href="${esc(withTok('/api/admin/trades.csv'))}">Trades CSV</a> <a class="btn btn-sm" href="${esc(withTok('/api/admin/positions.csv'))}">Positions CSV</a></span></div>
       <div class="panel"><h3>Categories</h3><form id="series-form" class="inline" style="margin-bottom:12px"><input id="series-name" placeholder="e.g. Exotics" style="width:200px"><button class="btn btn-sm btn-dark">Create category</button></form><div id="ad-series"></div></div>
       ${NEWS_FORM}
       <div class="panel"><h3>Message a trader</h3><form id="notice-form" autocomplete="off"><div class="row2"><label>Trader<span class="pick-wrap"><input id="n-to" placeholder="firstname_lastname" autocomplete="off"><div class="pick-list" hidden></div></span></label><span></span></div>
@@ -1647,6 +1709,7 @@ document.addEventListener('click', async e => {
     if (!confirm(`Settle "${m.question}" at ${resText(m, value)} now? This is final.`)) return;
     return act('settle', { marketId: m.id, value }, 'Settled');
   }
+  if (ds.vweek) { S.vwWeek = ds.vweek === '1'; return render(); }
   if (ds.tape) { S.tapeMine = ds.tape === 'mine'; return render(); }
   if (ds.notif) { askNotify(); enablePush(true); return render(); }
   if ('setmult' in ds) {
@@ -1783,5 +1846,6 @@ document.addEventListener('submit', async e => {
 });
 window.addEventListener('hashchange', render);
 setInterval(() => { if (route().page === 'trades') render(); }, 15e3);
+setInterval(() => { if (route().page === 'viewers' && S.me?.admin && !document.hidden) loadViews(); }, 15e3);
 setInterval(() => document.querySelectorAll('[data-ends]').forEach(el => { el.textContent = left(el.dataset.ends); }), 1000);
 connect();

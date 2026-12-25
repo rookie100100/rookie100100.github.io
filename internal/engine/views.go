@@ -89,10 +89,12 @@ type MarketDetail struct {
 	// A spread's implied book, from its legs' orders.
 	ImpliedBids []Level     `json:"impliedBids,omitempty"`
 	ImpliedAsks []Level     `json:"impliedAsks,omitempty"`
-	Trades      []TradeView `json:"trades"`  // newest first
-	Chart       [][3]int64  `json:"chart"`   // trades: [unix ms, price, qty], oldest first
-	Quotes      []Quote     `json:"quotes"`  // best bid/ask history, oldest first
-	Holders     []Holder    `json:"holders"` // everyone who has traded it, biggest net position first
+	Trades      []TradeView `json:"trades"` // newest first
+	Chart       [][3]int64  `json:"chart"`  // trades: [unix ms, price, qty], oldest first
+	Quotes      []Quote     `json:"quotes"` // best bid/ask history, oldest first
+	// ChartEnd is where an archived market's charts stop (unix ms): when its result was proposed.
+	ChartEnd int64    `json:"chartEnd,omitempty"`
+	Holders  []Holder `json:"holders"` // everyone who has traded it, biggest net position first
 }
 
 type ChatView struct {
@@ -255,6 +257,29 @@ func (x *Exchange) ChatFeed() []ChatView {
 	return out
 }
 
+// chartEnd is when an archived market's result was proposed: the vote that led
+// to it, not one thrown out by disputes. A linked market follows the one it
+// settles from; one settled without a proposal ends at its last activity.
+func (x *Exchange) chartEnd(m *Market) int64 {
+	if u := x.markets[m.Of]; u != nil && (u.Status == Settled || u.Status == Rejected) {
+		m = u
+	}
+	var end int64
+	for i := len(m.Resolutions) - 1; i >= 0 && m.Resolutions[i].Status != ResDisputed; i-- {
+		end = m.Resolutions[i].Created.UnixMilli()
+	}
+	if end != 0 {
+		return end
+	}
+	if qs := x.st.Quotes[m.ID]; len(qs) > 0 {
+		end = qs[len(qs)-1].T
+	}
+	if ts := x.mtrades[m.ID]; len(ts) > 0 {
+		end = max(end, ts[len(ts)-1].Time.UnixMilli())
+	}
+	return end
+}
+
 func (x *Exchange) Detail(m *Market) MarketDetail {
 	d := MarketDetail{ID: m.ID, Bids: levels(m.Bids), Asks: levels(m.Asks), Trades: []TradeView{}, Chart: [][3]int64{}, Quotes: []Quote{}}
 	d.ImpliedBids, d.ImpliedAsks = x.impliedLevels(m)
@@ -263,12 +288,16 @@ func (x *Exchange) Detail(m *Market) MarketDetail {
 		t := ts[i]
 		d.Trades = append(d.Trades, TradeView{t.Price, t.Qty, t.Aggressor, t.Time, x.nameOf(t.BuyerID), x.nameOf(t.SellerID), m.Masked})
 	}
-	if !m.Masked { // a masked market has no chart
-		for _, t := range ts[max(0, len(ts)-500):] {
-			d.Chart = append(d.Chart, [3]int64{t.Time.UnixMilli(), t.Price, t.Qty})
-		}
-		qs := x.st.Quotes[m.ID]
-		d.Quotes = append(d.Quotes, qs[max(0, len(qs)-1000):]...)
+	for _, t := range ts[max(0, len(ts)-500):] {
+		d.Chart = append(d.Chart, [3]int64{t.Time.UnixMilli(), t.Price, t.Qty})
+	}
+	qs := x.st.Quotes[m.ID]
+	d.Quotes = append(d.Quotes, qs[max(0, len(qs)-1000):]...)
+	if m.Status == Settled || m.Status == Rejected {
+		d.ChartEnd = x.chartEnd(m)
+	}
+	if m.Masked {
+		d.maskChart()
 	}
 	d.Holders = []Holder{}
 	for k, p := range x.pos {

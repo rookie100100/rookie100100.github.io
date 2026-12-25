@@ -179,22 +179,27 @@ function inliers(vals, m) {
   const q1 = q(.25), q3 = q(.75), iqr = Math.max(q3 - q1, m.kind === 'BINARY' ? 5 : m.tick * 3);
   return v => v >= q1 - 3 * iqr && v <= q3 + 3 * iqr;
 }
+// What a market's charts draw. An archived market stops where its result was
+// proposed (d.chartEnd). A masked one is sent as a bare shape, without prices.
+function chartData(m) {
+  const d = S.details[m.id] || {}, end = d.chartEnd || 0, upTo = t => !end || t <= end;
+  return { tr: (d.chart || []).filter(p => upTo(p[0])), qs: (d.quotes || []).filter(q => upTo(q.t)), end, live: m.status === 'OPEN' || !!end };
+}
 // Home card chart: best bid/ask (green/red step lines, band filled) and
 // trades (blue step line) so far. The SVG stretches to its box, so the axis
 // labels (price on the right, time below) are HTML around it.
 function mini(m, w = 280, h = 56) {
-  const d = S.details[m.id] || {}, qs = d.quotes || [];
-  let tr = d.chart || [], ax = '';
-  const R = b => `<div class="mini"><svg viewBox="0 0 ${w} ${h}" preserveAspectRatio="none">${b}</svg>${ax}</div>`;
-  const all = [...tr.map(p => p[1]), ...qs.flatMap(q => [q.b, q.a]).filter(v => v != null)], ok = inliers(all, m);
+  const { qs, end, live } = chartData(m);
+  let { tr } = chartData(m), ax = '';
+  const R = b => `<div class="mini${m.masked ? ' noax' : ''}"><svg viewBox="0 0 ${w} ${h}" preserveAspectRatio="none">${b}</svg>${ax}</div>`;
+  const all = [...tr.map(p => p[1]), ...qs.flatMap(q => [q.b, q.a]).filter(v => v != null)], ok = m.masked ? () => true : inliers(all, m);
   const vals = all.filter(ok);
   if (!vals.length) return R(`<line x1="0" x2="${w}" y1="${h / 2}" y2="${h / 2}" stroke="#e6e8ec" stroke-dasharray="3 4" vector-effect="non-scaling-stroke"/>`);
   let lo = Math.min(...vals), hi = Math.max(...vals);
-  if (m.kind === 'BINARY') { lo = Math.max(0, lo - 5); hi = Math.min(100, hi + 5); }
+  if (m.kind === 'BINARY' && !m.masked) { lo = Math.max(0, lo - 5); hi = Math.min(100, hi + 5); }
   else { const pad = hi === lo ? m.tick * 3 : (hi - lo) * 0.1; lo -= pad; hi += pad; }
   if (hi === lo) hi = lo + m.tick;
-  const live = m.status === 'OPEN';
-  const t0 = Math.min(tr[0]?.[0] ?? Infinity, qs[0]?.t ?? Infinity), t1 = Math.max(now(), t0 + 1000);
+  const t0 = Math.min(tr[0]?.[0] ?? Infinity, qs[0]?.t ?? Infinity), t1 = Math.max(end || now(), t0 + 1000);
   const x = t => ((t - t0) / (t1 - t0) * w).toFixed(1), y = v => (3 + (1 - (v - lo) / (hi - lo)) * (h - 6)).toFixed(1);
   const steps = k => {
     let path = '', prev = null;
@@ -215,24 +220,23 @@ function mini(m, w = 280, h = 56) {
   if (tr.length) { tp = `M${x(tr[0][0])},${y(tr[0][1])}`; for (let i = 1; i < tr.length; i++) tp += `H${x(tr[i][0])}V${y(tr[i][1])}`; tp += `H${x(live ? t1 : tr[tr.length - 1][0])}`; }
   const ln = (dd, c, sw) => dd ? `<path d="${dd}" fill="none" stroke="${c}" stroke-width="${sw}" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>` : '';
   const lab = v => m.kind === 'BINARY' ? Math.round(v) + '¢' : num(v / per(m)), hm = t => new Date(t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-  ax = `<div class="ax-y"><span>${lab(hi)}</span><span>${lab((lo + hi) / 2)}</span><span>${lab(lo)}</span></div><div class="ax-x"><span>${hm(t0)}</span><span>${live ? 'now' : hm(t1)}</span></div>`;
-  const gl = [0, .5, 1].map(f => `<line x1="0" x2="${w}" y1="${y(lo + f * (hi - lo))}" y2="${y(lo + f * (hi - lo))}" stroke="#eef0f3" vector-effect="non-scaling-stroke"/>`).join('');
+  if (!m.masked) ax = `<div class="ax-y"><span>${lab(hi)}</span><span>${lab((lo + hi) / 2)}</span><span>${lab(lo)}</span></div><div class="ax-x"><span>${hm(t0)}</span><span>${live && !end ? 'now' : hm(t1)}</span></div>`;
+  const gl = m.masked ? '' : [0, .5, 1].map(f => `<line x1="0" x2="${w}" y1="${y(lo + f * (hi - lo))}" y2="${y(lo + f * (hi - lo))}" stroke="#eef0f3" vector-effect="non-scaling-stroke"/>`).join('');
   return R(`${gl}<g fill="var(--blue)" fill-opacity=".06">${band}</g>${ln(steps('b'), 'var(--green)', 1.5)}${ln(steps('a'), 'var(--red)', 1.5)}${ln(tp, 'var(--blue)', 2)}`);
 }
 // Market chart: best bid and best ask as step lines over time, trades as dots
 // sized by quantity.
 function chart(m) {
-  const d = S.details[m.id] || {}, tr = d.chart || [], qs = d.quotes || [];
-  const W = phone() ? 400 : 760, H = phone() ? 230 : 240, P = { l: 8, r: 46, t: 10, b: 22 };
-  if (!tr.length && !qs.length) return `<svg class="chart" viewBox="0 0 ${W} ${H}"><text x="${W / 2}" y="${H / 2}" text-anchor="middle" fill="#9aa3af" font-size="13">${m.masked ? masked(m) : 'No orders or trades yet'}</text></svg>`;
-  const live = m.status === 'OPEN';
-  const all = [...tr.map(p => p[1]), ...qs.flatMap(q => [q.b, q.a]).filter(v => v != null)], ok = inliers(all, m);
+  const { tr, qs, end, live } = chartData(m);
+  const W = phone() ? 400 : 760, H = phone() ? 230 : 240, P = { l: 8, r: m.masked ? 8 : 46, t: 10, b: m.masked ? 10 : 22 };
+  if (!tr.length && !qs.length) return `<svg class="chart" viewBox="0 0 ${W} ${H}"><text x="${W / 2}" y="${H / 2}" text-anchor="middle" fill="#9aa3af" font-size="13">No orders or trades${end ? '' : ' yet'}</text></svg>`;
+  const all = [...tr.map(p => p[1]), ...qs.flatMap(q => [q.b, q.a]).filter(v => v != null)], ok = m.masked ? () => true : inliers(all, m);
   const vals = all.filter(ok);
   let lo = Math.min(...vals), hi = Math.max(...vals);
-  if (m.kind === 'BINARY') { lo = Math.max(0, lo - 10); hi = Math.min(100, hi + 10); }
+  if (m.kind === 'BINARY' && !m.masked) { lo = Math.max(0, lo - 10); hi = Math.min(100, hi + 10); }
   else { const pad = hi === lo ? m.tick * 5 : (hi - lo) * 0.12; lo -= pad; hi += pad; }
   if (hi === lo) hi = lo + m.tick;
-  const t0 = Math.min(tr[0]?.[0] ?? Infinity, qs[0]?.t ?? Infinity), t1 = Math.max(now(), t0 + 1000);
+  const t0 = Math.min(tr[0]?.[0] ?? Infinity, qs[0]?.t ?? Infinity), t1 = Math.max(end || now(), t0 + 1000);
   const x = t => (P.l + (t - t0) / (t1 - t0) * (W - P.l - P.r)).toFixed(1), y = v => (P.t + (1 - (v - lo) / (hi - lo)) * (H - P.t - P.b)).toFixed(1);
   // One step path per side, with a gap wherever that side of the book was empty.
   const steps = k => {
@@ -245,17 +249,17 @@ function chart(m) {
     });
     return path;
   };
-  const grid = [0, .25, .5, .75, 1].map(f => { const v = lo + f * (hi - lo), yy = y(v);
+  const grid = m.masked ? '' : [0, .25, .5, .75, 1].map(f => { const v = lo + f * (hi - lo), yy = y(v);
     return `<line x1="${P.l}" x2="${W - P.r}" y1="${yy}" y2="${yy}" stroke="#eef0f3"/><text x="${W - P.r + 6}" y="${+yy + 4}" font-size="11" fill="#9aa3af">${m.kind === 'BINARY' ? Math.round(v) + '¢' : num(v / per(m))}</text>`; }).join('');
   const maxQ = Math.max(1, ...tr.filter(p => ok(p[1])).map(p => p[2] || 1));
-  const dots = tr.filter(p => ok(p[1])).map(p => `<circle cx="${x(p[0])}" cy="${y(p[1])}" r="${(3 + 3 * Math.sqrt((p[2] || 1) / maxQ)).toFixed(1)}" fill="var(--blue)" fill-opacity=".8" stroke="#fff" stroke-width="1"><title>${p[2] || 1} @ ${fp(m, p[1])} · ${clock(p[0])}</title></circle>`).join('');
+  const dots = tr.filter(p => ok(p[1])).map(p => `<circle cx="${x(p[0])}" cy="${y(p[1])}" r="${(3 + 3 * Math.sqrt((p[2] || 1) / maxQ)).toFixed(1)}" fill="var(--blue)" fill-opacity=".8" stroke="#fff" stroke-width="1"><title>${p[2] || 1} @ ${fp(m, m.masked ? '***' : p[1])} · ${clock(p[0])}</title></circle>`).join('');
   const key = (c, t, dot) => `<span><i style="background:${c}${dot ? ';border-radius:50%;height:8px' : ''}"></i>${t}</span>`;
   return `<div class="chart-key">${key('var(--green)', 'Best bid')}${key('var(--red)', 'Best ask')}${key('var(--blue)', 'Trades', 1)}</div>
     <svg class="chart" viewBox="0 0 ${W} ${H}">${grid}
     <path d="${steps('b')}" fill="none" stroke="var(--green)" stroke-width="2" stroke-linejoin="round"/>
     <path d="${steps('a')}" fill="none" stroke="var(--red)" stroke-width="2" stroke-linejoin="round"/>
     ${dots}
-    <text x="${P.l}" y="${H - 5}" font-size="11" fill="#9aa3af">${clock(t0)}</text><text x="${W - P.r}" y="${H - 5}" font-size="11" fill="#9aa3af" text-anchor="end">now</text></svg>`;
+    ${m.masked ? '' : `<text x="${P.l}" y="${H - 5}" font-size="11" fill="#9aa3af">${clock(t0)}</text><text x="${W - P.r}" y="${H - 5}" font-size="11" fill="#9aa3af" text-anchor="end">${end ? clock(t1) : 'now'}</text>`}</svg>`;
 }
 
 const phone = () => matchMedia('(max-width: 700px)').matches;
@@ -1340,7 +1344,7 @@ function tapeLabel(m) {
 function tapeStats() {
   const t = now(), win = ms => {
     let vol = 0, n = 0, val = 0; const by = {};
-    for (const d of Object.values(S.details)) if (S.byId[d.id]) for (const [at, p, q] of d.chart || []) if (at > t - ms) { vol += q; n++; val += p * q; by[d.id] = (by[d.id] || 0) + q; }
+    for (const d of Object.values(S.details)) if (S.byId[d.id] && !S.byId[d.id].masked) for (const [at, p, q] of d.chart || []) if (at > t - ms) { vol += q; n++; val += p * q; by[d.id] = (by[d.id] || 0) + q; }
     const top = Object.entries(by).sort((a, b) => b[1] - a[1])[0];
     return { vol, n, val, top: top && S.byId[top[0]] };
   };

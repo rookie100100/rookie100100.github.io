@@ -702,3 +702,38 @@ func TestMask(t *testing.T) {
 		t.Fatal(x.NewsFeed()[0].Text)
 	}
 }
+
+// An archived market's chart ends when its result was proposed; masked, only its shape is sent.
+func TestArchivedChart(t *testing.T) {
+	x, _, _, _, a, b := setup(t)
+	at := time.UnixMilli(1_000_000)
+	x.Now = func() time.Time { return at }
+	m, _ := x.Propose(a, MarketSpec{Question: "How many?", Kind: Numeric, Tick: 1})
+	trade := func(p int64) {
+		at = at.Add(time.Second)
+		order(t, x, a, m, Sell, p, 1, false)
+		order(t, x, b, m, Buy, p, 1, false)
+	}
+	trade(40_00)
+	trade(60_00)
+	at = at.Add(time.Second)
+	x.ProposeResolution(a, m.ID, 60_00)
+	end := at.UnixMilli()
+	trade(90_00)
+	if d := x.Detail(m); d.ChartEnd != 0 || len(d.Chart) != 3 {
+		t.Fatalf("live: %+v", d)
+	}
+	x.Action(m.ID, "accept", 0, nil)
+	if d := x.Detail(m); d.ChartEnd != end {
+		t.Fatalf("end %d, want %d", d.ChartEnd, end)
+	}
+	real := *x.st.Quotes[m.ID][0].Ask
+	x.Action(m.ID, "mask", 0, nil)
+	d := x.Detail(m)
+	if len(d.Chart) != 2 || d.Chart[0][1] != 0 || d.Chart[1][1] != 1000 || *d.Quotes[0].Ask != 0 {
+		t.Fatalf("masked: %+v", d)
+	}
+	if real != 40_00 || *x.st.Quotes[m.ID][0].Ask != real {
+		t.Fatal("masking changed the stored quotes")
+	}
+}

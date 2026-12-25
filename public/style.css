@@ -80,6 +80,7 @@ main { max-width: 1240px; margin: 0 auto; padding: 20px 20px 80px; }
 .srow .val small { display: block; font-size: 11px; font-weight: 500; color: var(--muted); letter-spacing: 0; }
 .srow .mini { width: 140px; height: 48px; display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-rows: minmax(0, 1fr) auto; column-gap: 4px; }
 .mini svg { width: 100%; height: 100%; display: block; border-left: 1px solid #d6d9de; border-bottom: 1px solid #d6d9de; box-sizing: border-box; }
+.mini.noax svg { border: 0; }
 .mini .ax-y { display: flex; flex-direction: column; justify-content: space-between; font-size: 10px; line-height: 10px; color: #9aa3af; text-align: right; font-variant-numeric: tabular-nums; }
 .mini .ax-x { display: flex; justify-content: space-between; font-size: 10px; line-height: 12px; color: #9aa3af; padding-top: 2px; font-variant-numeric: tabular-nums; }
 .srow-btns { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }

@@ -9,6 +9,7 @@ import (
 
 // Masking hides a finished market's numbers (prices, result, cash and P&L)
 // from everyone, on the site and in the API: they are sent as the string "***".
+// Its chart is sent as a shape only (see maskChart).
 // Sizes, names and times still show, totals across markets stay right, and the
 // admin's CSV exports keep the real values.
 
@@ -94,6 +95,55 @@ func (f Fill) MarshalJSON() ([]byte, error) {
 		return json.Marshal(raw(f))
 	}
 	return maskJSON(raw(f), "price")
+}
+
+// maskChart cuts a masked market's chart at ChartEnd and rescales its prices to
+// 0-1000, so the shape shows but no price can be read back. Outliers are dropped
+// first (as the site does for other charts), or one would flatten the rest.
+func (d *MarketDetail) maskChart() {
+	d.Chart = slices.DeleteFunc(d.Chart, func(t [3]int64) bool { return t[0] > d.ChartEnd })
+	d.Quotes = slices.DeleteFunc(d.Quotes, func(q Quote) bool { return q.T > d.ChartEnd })
+	var vs []int64
+	for _, t := range d.Chart {
+		vs = append(vs, t[1])
+	}
+	for _, q := range d.Quotes {
+		for _, p := range []*int64{q.Bid, q.Ask} {
+			if p != nil {
+				vs = append(vs, *p)
+			}
+		}
+	}
+	if len(vs) == 0 {
+		return
+	}
+	slices.Sort(vs)
+	if n := len(vs) - 1; n >= 3 {
+		q1, q3 := vs[(n+2)/4], vs[(3*n+2)/4]
+		if w := 3 * (q3 - q1); w > 0 {
+			vs = slices.DeleteFunc(vs, func(v int64) bool { return v < q1-w || v > q3+w })
+		}
+	}
+	lo, hi := vs[0], vs[len(vs)-1]
+	scale := func(v int64) int64 {
+		if hi == lo {
+			return 500
+		}
+		return (v - lo) * 1000 / (hi - lo)
+	}
+	d.Chart = slices.DeleteFunc(d.Chart, func(t [3]int64) bool { return t[1] < lo || t[1] > hi })
+	for i := range d.Chart {
+		d.Chart[i][1] = scale(d.Chart[i][1])
+	}
+	side := func(p *int64) *int64 { // a new pointer: the stored quote stays real
+		if p == nil || *p < lo || *p > hi {
+			return nil
+		}
+		return ptr(scale(*p))
+	}
+	for i, q := range d.Quotes {
+		d.Quotes[i].Bid, d.Quotes[i].Ask = side(q.Bid), side(q.Ask)
+	}
 }
 
 func (x *Exchange) masked(mid int64) bool {
